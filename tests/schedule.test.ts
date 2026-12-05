@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { eq } from "drizzle-orm";
 import type { Db } from "../src/db/client.js";
-import { drivers, settings, type Driver } from "../src/db/schema.js";
+import { drivers, settings } from "../src/db/schema.js";
 import { bootstrapOwner } from "../src/domain/owner.js";
 import {
   generateWeek,
@@ -13,15 +13,12 @@ import {
   weekShifts,
 } from "../src/domain/schedule.js";
 import { tick } from "../src/jobs/tick.js";
-import { createWeekly } from "../src/services/weekly.js";
-import type { Notifier } from "../src/bot/notify.js";
-import { createLogger } from "../src/logger.js";
 import { setupTestDb } from "./helpers/db.js";
+import { fakeDeps } from "./helpers/fakes.js";
 
 const TZ = "America/Anchorage";
 const ANCHOR = "2027-01-04"; // a Monday
 const WEEK = "2027-01-11"; // anchor + 1 week
-const log = createLogger("silent", false);
 
 let db: Db;
 let pool: pg.Pool;
@@ -44,21 +41,6 @@ async function team(n: number) {
     .insert(drivers)
     .values(Array.from({ length: n }, (_, i) => ({ name: `D${i}`, tgUserId: 1000 + i, rotationPosition: i })))
     .returning();
-}
-
-function fakeNotifier() {
-  const sent: { to: string; text: string }[] = [];
-  const notify: Notifier = {
-    dm: async (d: Driver, text: string) => {
-      sent.push({ to: d.name, text });
-      return undefined;
-    },
-    dmUser: async () => undefined,
-    toAdmins: async (text: string) => {
-      sent.push({ to: "admins", text });
-    },
-  };
-  return { notify, sent };
 }
 
 describe("generateWeek", () => {
@@ -142,17 +124,14 @@ describe("tick", () => {
 
   it("does nothing before Thursday noon", async () => {
     await team(9);
-    const { notify, sent } = fakeNotifier();
-    const weekly = createWeekly({ db, notify, zone: TZ, log });
-    expect(await tick(thuMorning, { db, log, zone: TZ, weekly })).toEqual([]);
+    const { deps, sent } = fakeDeps(db, TZ);
+    expect(await tick(thuMorning, deps)).toEqual([]);
     expect(sent).toHaveLength(0);
   });
 
   it("generates and previews once, even when run twice in the same minute", async () => {
     await team(9);
-    const { notify, sent } = fakeNotifier();
-    const weekly = createWeekly({ db, notify, zone: TZ, log });
-    const deps = { db, log, zone: TZ, weekly };
+    const { deps, sent } = fakeDeps(db, TZ);
     const [a, b] = await Promise.all([tick(thuNoon, deps), tick(thuNoon, deps)]);
     expect([...a, ...b].sort()).toEqual(["generate", "preview"]);
     expect(await tick(thuNoon, deps)).toEqual([]);
@@ -162,9 +141,7 @@ describe("tick", () => {
 
   it("reminds on Saturday only if still a draft, once", async () => {
     await team(9);
-    const { notify, sent } = fakeNotifier();
-    const weekly = createWeekly({ db, notify, zone: TZ, log });
-    const deps = { db, log, zone: TZ, weekly };
+    const { deps, sent } = fakeDeps(db, TZ);
     await tick(thuNoon, deps);
     expect(await tick(satNoon, deps)).toEqual(["draft_reminder"]);
     expect(await tick(satNoon, deps)).toEqual([]);
@@ -173,19 +150,16 @@ describe("tick", () => {
 
   it("skips the Saturday reminder once published", async () => {
     await team(9);
-    const { notify } = fakeNotifier();
-    const weekly = createWeekly({ db, notify, zone: TZ, log });
-    const deps = { db, log, zone: TZ, weekly };
+    const { deps } = fakeDeps(db, TZ);
     await tick(thuNoon, deps);
-    await weekly.publish(WEEK, ownerId);
+    await deps.weekly.publish(WEEK, ownerId);
     expect(await tick(satNoon, deps)).toEqual([]);
   });
 
   it("catches up after downtime (first tick on Friday still generates)", async () => {
     await team(9);
-    const { notify } = fakeNotifier();
-    const weekly = createWeekly({ db, notify, zone: TZ, log });
-    expect(await tick(new Date("2027-01-08T18:00:00Z"), { db, log, zone: TZ, weekly })).toEqual(["generate", "preview"]);
+    const { deps } = fakeDeps(db, TZ);
+    expect(await tick(new Date("2027-01-08T18:00:00Z"), deps)).toEqual(["generate", "preview"]);
   });
 });
 
@@ -193,8 +167,8 @@ describe("publish", () => {
   it("DMs every connected driver their own week once, and the owner the grid", async () => {
     const crew = await team(3);
     await db.insert(drivers).values({ name: "NotConnected", rotationPosition: 5 });
-    const { notify, sent } = fakeNotifier();
-    const weekly = createWeekly({ db, notify, zone: TZ, log });
+    const { deps, sent } = fakeDeps(db, TZ);
+    const weekly = deps.weekly;
     await generateWeek(db, WEEK, TZ);
 
     const res = await weekly.publish(WEEK, ownerId);

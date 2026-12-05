@@ -1,5 +1,5 @@
 import { DateTime } from "luxon";
-import { and, asc, eq, gte, inArray, isNotNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import type { Db, DbOrTx } from "../db/client.js";
 import { drivers, events, jobRuns, settings, shifts, slots, vehicles } from "../db/schema.js";
 import { LINES, lineFor, planWeek, positionFor, weekIndex } from "./rota.js";
@@ -76,6 +76,21 @@ export async function weekShifts(db: Db, weekStart: string, zone: string): Promi
     and(gte(shifts.date, days[0]!), lte(shifts.date, days[6]!), ne(shifts.status, "cancelled")),
   );
   return sortRows(rows);
+}
+
+/** Non-cancelled shifts on specific local dates, in display order. */
+export async function shiftsOn(db: Db, dates: string[]): Promise<ShiftRow[]> {
+  const rows = await rowsQuery(db).where(and(inArray(shifts.date, dates), ne(shifts.status, "cancelled")));
+  return sortRows(rows);
+}
+
+/** The next unconfirmed, assigned, published shifts (for /simulate hints). */
+export async function upcomingUnconfirmed(db: Db, now: Date, limit = 3): Promise<ShiftRow[]> {
+  const rows = await rowsQuery(db)
+    .where(and(eq(shifts.status, "published"), isNotNull(shifts.driverId), isNull(shifts.confirmedAt), gt(shifts.startsAt, now)))
+    .orderBy(asc(shifts.startsAt))
+    .limit(limit);
+  return rows;
 }
 
 /** A driver's published (or open-but-theirs) shifts between two dates. */

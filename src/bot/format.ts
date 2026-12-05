@@ -69,12 +69,35 @@ export function weekGrid(rows: ShiftRow[], weekStart: string, state: WeekState):
       day = r.date;
       lines.push("", dayLabel(r.date));
     }
-    const who = r.driverName ? `${r.driverName}${r.confirmedAt ? " ✅" : ""}` : "— empty —";
-    lines.push(`${SHIFT_EMOJI[r.shiftType]} ${r.vehicleLabel} · ${who}`);
+    lines.push(`${SHIFT_EMOJI[r.shiftType]} ${r.vehicleLabel} · ${whoLabel(r, state === "published")}`);
   }
+  const open = rows.filter((r) => r.status === "open").length;
   const empty = rows.filter((r) => r.driverId === null).length;
+  if (open) lines.push("", `🆓 ${open} open shift(s): a driver dropped out.`);
   lines.push("", empty ? `⚠️ ${empty} of ${rows.length} shifts have no driver.` : `All ${rows.length} shifts have a driver.`);
   return lines.join("\n");
+}
+
+/** "Peter ✅", "Peter ⏳", "🆓 OPEN" or "— empty —". */
+export function whoLabel(r: ShiftRow, showPending: boolean): string {
+  if (r.status === "open") return "🆓 OPEN, needs a driver";
+  if (!r.driverName) return "— empty —";
+  if (r.confirmedAt) return `${r.driverName} ✅`;
+  return showPending ? `${r.driverName} ⏳` : r.driverName;
+}
+
+/** /who: today and tomorrow for the owner. */
+export function whoText(days: { label: string; date: string; rows: ShiftRow[] }[]): string {
+  const out: string[] = [];
+  for (const d of days) {
+    out.push(`${d.label} · ${dayLabel(d.date)}`);
+    if (!d.rows.length) out.push("No schedule yet.");
+    else if (d.rows.some((r) => r.status === "draft")) out.push("📝 Draft, not published yet.");
+    else for (const r of d.rows) out.push(`${SHIFT_EMOJI[r.shiftType]} ${r.vehicleLabel} · ${whoLabel(r, true)}`);
+    out.push("");
+  }
+  out.push("✅ confirmed · ⏳ not confirmed yet");
+  return out.join("\n");
 }
 
 /** One driver's week, e.g. "Mon Jan 11 · Morning 6a–2p · Car 1". */
@@ -82,4 +105,35 @@ export function driverWeek(rows: ShiftRow[], weekStart: string): string {
   if (!rows.length) return `📅 You have no shifts in the week of ${dayLabel(weekStart)}.`;
   const lines = rows.map((r) => `${dayLabel(r.date)} · ${SHIFT_NAME[r.shiftType]} ${shiftHours(r.shiftType)} · ${r.vehicleLabel}`);
   return [`📅 Your shifts, week of ${dayLabel(weekStart)}:`, "", ...lines].join("\n");
+}
+
+// ---------------------------------------------------------------- reminders
+
+/** "Today" / "Tomorrow" / "Tue Dec 8" for a shift date, as seen at `now`. */
+export function relDay(isoDate: string, now: Date, zone: string): string {
+  const today = DateTime.fromJSDate(now, { zone }).toISODate();
+  const tomorrow = DateTime.fromJSDate(now, { zone }).plus({ days: 1 }).toISODate();
+  if (isoDate === today) return "Today";
+  if (isoDate === tomorrow) return "Tomorrow";
+  return dayLabel(isoDate);
+}
+
+type ShiftLike = { date: string; shiftType: ShiftType; vehicleLabel: string };
+
+/** "Morning 6a–2p, Car 1" */
+export function shiftWhat(s: ShiftLike): string {
+  return `${SHIFT_NAME[s.shiftType]} ${shiftHours(s.shiftType)}, ${s.vehicleLabel}`;
+}
+
+/** "Tue Dec 8 Morning (Car 1)" for owner alerts. */
+export function shiftShort(s: ShiftLike): string {
+  return `${dayLabel(s.date)} ${SHIFT_NAME[s.shiftType]} (${s.vehicleLabel})`;
+}
+
+export function reminderText(s: ShiftLike, now: Date, zone: string): string {
+  return `🔔 ${relDay(s.date, now, zone)}: ${shiftWhat(s)}\n${dayLabel(s.date)}\n\nPlease confirm you'll be there.`;
+}
+
+export function repingText(s: ShiftLike, now: Date, zone: string): string {
+  return `🔔 Still need your answer for ${relDay(s.date, now, zone).toLowerCase()}: ${shiftWhat(s)}\n${dayLabel(s.date)}`;
 }

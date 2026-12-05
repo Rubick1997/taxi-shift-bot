@@ -18,7 +18,9 @@ await seed(db, env.TIMEZONE);
 const owner = await bootstrapOwner(db, env.OWNER_TELEGRAM_ID);
 log.info({ ownerDriverId: owner.driver.id, created: owner.created }, "owner ready");
 
-const { bot, weekly } = createBot(env.BOT_TOKEN, db, log, env.TIMEZONE);
+const { bot, services } = createBot(env.BOT_TOKEN, db, log, env.TIMEZONE, {
+  allowSimulate: env.NODE_ENV !== "production",
+});
 try {
   await registerCommands(bot, db);
 } catch (err) {
@@ -35,7 +37,7 @@ const ticker = cron.schedule("* * * * *", async () => {
   if (ticking) return; // never overlap ticks
   ticking = true;
   try {
-    await tick(new Date(), { db, log, zone: env.TIMEZONE, weekly });
+    await tick(new Date(), { db, log, zone: env.TIMEZONE, ...services });
   } catch (err) {
     log.error({ err }, "tick failed");
   } finally {

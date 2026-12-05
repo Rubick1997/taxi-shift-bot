@@ -126,6 +126,7 @@ export function ownerHandlers(db: Db, log: Logger, zone: string) {
 }
 
 export const OWNER_COMMANDS = [
+  { command: "who", description: "Who's on today and tomorrow" },
   { command: "week", description: "This week's schedule (/week next)" },
   { command: "generate", description: "Build next week's draft now" },
   { command: "publish", description: "Publish next week" },
@@ -139,6 +140,7 @@ export const OWNER_COMMANDS = [
 
 export const OWNER_HELP =
   "Schedule:\n" +
+  "/who – today and tomorrow: who's on, who confirmed\n" +
   "/week – this week's schedule, /week next – next week\n" +
   "/rotation – put drivers on rotation lines L1–L9\n" +
   "/generate – build next week's draft now (otherwise Thursday at noon)\n" +

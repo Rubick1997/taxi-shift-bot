@@ -10,12 +10,15 @@ import { PRIVATE_BOT } from "./format.js";
 import { createNotifier } from "./notify.js";
 import { OWNER_COMMANDS, OWNER_HELP, ownerHandlers } from "./owner.js";
 import { scheduleDriverHandlers, scheduleOwnerHandlers } from "./schedule.js";
-import { createWeekly } from "../services/weekly.js";
+import { createServices } from "../services/index.js";
+import { driverHandlers } from "./driver.js";
+import { opsHandlers } from "./ops.js";
 
-export function createBot(token: string, db: Db, log: Logger, zone: string) {
+export function createBot(token: string, db: Db, log: Logger, zone: string, opts: { allowSimulate?: boolean } = {}) {
   const bot = new Bot<BotContext>(token);
   const notify = createNotifier(bot.api, db, log);
-  const weekly = createWeekly({ db, notify, zone, log });
+  const services = createServices({ db, notify, zone, log });
+  const { weekly, reminders } = services;
 
   // Honour 429 retry_after and retry transient network errors.
   bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 60 }));
@@ -82,7 +85,9 @@ export function createBot(token: string, db: Db, log: Logger, zone: string) {
   const owner = bot.filter((ctx) => Boolean(ctx.driver?.isAdmin));
   owner.use(ownerHandlers(db, log, zone));
   owner.use(scheduleOwnerHandlers(db, weekly, log, zone));
+  owner.use(opsHandlers(db, services, log, zone, opts.allowSimulate ?? false));
   bot.use(scheduleDriverHandlers(db, zone));
+  bot.use(driverHandlers(db, reminders, notify, log));
 
   bot.command("help", async (ctx) => {
     if (ctx.driver?.isAdmin) await ctx.reply(OWNER_HELP);
@@ -102,7 +107,7 @@ export function createBot(token: string, db: Db, log: Logger, zone: string) {
     else log.error({ update, err: e }, "handler error");
   });
 
-  return { bot, weekly };
+  return { bot, services };
 }
 
 /** Menu commands: a short list for everyone, the owner list for admins. */
