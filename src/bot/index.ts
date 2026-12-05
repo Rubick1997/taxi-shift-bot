@@ -95,6 +95,8 @@ export function createBot(token: string, db: Db, log: Logger, zone: string) {
   bot.catch((err) => {
     const e = err.error;
     const update = err.ctx.update.update_id;
+    // Re-tapping a button that leaves the message unchanged: harmless.
+    if (e instanceof GrammyError && e.description.includes("message is not modified")) return;
     if (e instanceof GrammyError) log.error({ update, desc: e.description }, "telegram API error");
     else if (e instanceof HttpError) log.error({ update, err: e.error }, "telegram network error");
     else log.error({ update, err: e }, "handler error");

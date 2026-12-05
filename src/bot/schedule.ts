@@ -20,6 +20,7 @@ import type { BotContext } from "./context.js";
 import { dayLabel, driverWeek } from "./format.js";
 
 // Callback data (≤ 64 bytes):
+//   pp:<week>       publish despite empty shifts   pb:<week>  back to the Publish button
 //   p:<week>        publish week            g:<week>     regenerate draft (confirmed)
 //   ro:<d>          pick a line for driver  rs:<d>:<n|->  set line n (0..8) or none
 //   rv              back to the rotation list
@@ -100,10 +101,43 @@ export function scheduleOwnerHandlers(db: Db, weekly: Weekly, log: Logger, zone:
       await ctx.answerCallbackQuery({ text: state === "published" ? "Already published." : "Nothing to publish." });
       return ctx.editMessageReplyMarkup();
     }
-    await ctx.answerCallbackQuery({ text: "Publishing…" });
-    await ctx.editMessageReplyMarkup(); // remove the button so it can't be tapped twice
-    await weekly.publish(week, ctx.driver!.id);
+    const empty = (await weekShifts(db, week, zone)).filter((r) => r.driverId === null).length;
+    if (empty > 0) {
+      // Published weeks are locked, so make an incomplete publish a deliberate choice.
+      await ctx.answerCallbackQuery({
+        text: `${empty} shift(s) have no driver. Once published, the week can't be rebuilt from the rotation.`,
+        show_alert: true,
+      });
+      return ctx.editMessageReplyMarkup({
+        reply_markup: new InlineKeyboard()
+          .text(`⚠️ Publish with ${empty} empty`, `pp:${week}`)
+          .row()
+          .text("« Not yet", `pb:${week}`),
+      });
+    }
+    await doPublish(ctx, week);
   });
+
+  c.callbackQuery(/^pp:(.+)$/, async (ctx) => {
+    const week = ctx.match[1]!;
+    if (!isWeek(week)) return ctx.answerCallbackQuery();
+    if (stateOf(await weekShifts(db, week, zone)) !== "draft") {
+      await ctx.answerCallbackQuery({ text: "Already published." });
+      return ctx.editMessageReplyMarkup();
+    }
+    await doPublish(ctx, week);
+  });
+
+  c.callbackQuery(/^pb:(.+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery({ text: "Not published. Set lines with /rotation, then /generate." });
+    await ctx.editMessageReplyMarkup({ reply_markup: publishKeyboard(ctx.match[1]!) });
+  });
+
+  async function doPublish(ctx: BotContext, week: string) {
+    await ctx.answerCallbackQuery({ text: "Publishing…" });
+    await ctx.editMessageReplyMarkup(); // remove the buttons so they can't be tapped twice
+    await weekly.publish(week, ctx.driver!.id);
+  }
 
   // ------------------------------------------------------------ /rotation
 
@@ -111,16 +145,24 @@ export function scheduleOwnerHandlers(db: Db, weekly: Weekly, log: Logger, zone:
   async function rotationView() {
     const week = nextWeek();
     const list = await rotationFor(db, week);
+    const state = stateOf(await weekShifts(db, week, zone));
+    const after = dayLabel(DateTime.fromISO(week).plus({ weeks: 1 }).toISODate()!);
+    const status =
+      state === "published"
+        ? `⚠️ The week of ${dayLabel(week)} is already published, so line changes show up from the week of ${after}.`
+        : state === "draft"
+          ? "📝 Next week is a draft. After changing lines, /generate rebuilds it."
+          : "Next week isn't generated yet; it will use these lines.";
     const byLine = new Map(list.filter((x) => x.line !== null).map((x) => [x.line!, x.driver.name]));
     const lines = [
       `🔁 Rotation for the week of ${dayLabel(week)}`,
-      "Each week everyone moves down one line (L9 → L1).",
+      "Every week each driver moves to the next line (L1 → L2 … L9 → L1).",
       "",
       ...Array.from({ length: LINES }, (_, l) => `L${l + 1} ${byLine.get(l) ?? "— nobody —"}\n     ${describeLine(l)}`),
     ];
     const off = list.filter((x) => x.line === null).map((x) => x.driver.name);
     if (off.length) lines.push("", `Not in the rotation: ${off.join(", ")}`);
-    lines.push("", "Tap a driver to set their line:");
+    lines.push("", status, "", "Tap a driver to set their line:");
     const kb = new InlineKeyboard();
     list.forEach((x, i) => {
       kb.text(`${x.driver.name}${x.line === null ? "" : ` · L${x.line + 1}`}`, `ro:${x.driver.id}`);
@@ -166,9 +208,7 @@ export function scheduleOwnerHandlers(db: Db, weekly: Weekly, log: Logger, zone:
     const msg = res.swappedWith ? `Swapped with ${res.swappedWith.name}` : "Saved";
     await ctx.answerCallbackQuery({ text: msg });
     const v = await rotationView();
-    const state = stateOf(await weekShifts(db, nextWeek(), zone));
-    const hint = state === "draft" ? "\n\n⚠️ Next week's draft was built before this change. /generate to rebuild it." : "";
-    await ctx.editMessageText(v.text + hint, { reply_markup: v.kb });
+    await ctx.editMessageText(v.text, { reply_markup: v.kb });
   });
 
   return c;
