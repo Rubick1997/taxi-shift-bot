@@ -108,6 +108,14 @@ export async function driverShifts(db: Db, driverId: number, from: string, to: s
   return sortRows(rows);
 }
 
+/** A driver's shifts between two dates in any live or draft state (for the owner). */
+export async function driverUpcoming(db: Db, driverId: number, from: string, to: string): Promise<ShiftRow[]> {
+  const rows = await rowsQuery(db).where(
+    and(eq(shifts.driverId, driverId), ne(shifts.status, "cancelled"), gte(shifts.date, from), lte(shifts.date, to)),
+  );
+  return sortRows(rows);
+}
+
 export type WeekState = "none" | "draft" | "published";
 
 export function stateOf(rows: { status: string }[]): WeekState {

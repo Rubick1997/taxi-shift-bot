@@ -202,6 +202,23 @@ Each command works with no arguments by opening button pickers (day → slot →
 
 ---
 
+### 6.7 Usability (decided after milestone 5)
+
+The users aren't technical. Everything is tapping; the only typing is a
+driver's name, and only when the bot asks for it.
+- A persistent menu at the bottom of the chat. Owner: 👀 Today & tomorrow ·
+  📅 Schedule · ✏️ Change a shift · 🆓 Open shifts · 👥 Drivers · ⚙️ More.
+  Drivers: 📅 My shifts · ❓ Help. Slash commands still work as shortcuts but
+  are never required, and messages never tell people to type a command.
+- Step by step: "➕ Add a driver" asks for the name (force-reply); tapping a
+  menu button cancels the question.
+- Dates are picked on a week calendar (Mo–Su, ◀ ▶), never typed. Weeks are
+  browsed with ◀ Previous / Next ▶.
+- Plain wording: "Morning 6am–2pm", "Mon, Dec 7", "Car 1". History reads as
+  sentences ("Peter couldn't make Tue, Dec 8 Morning").
+- Testing tools (⚙️ More → 🧪 Test reminders) are buttons too, and are off in
+  production.
+
 ## 7. Engineering rules
 
 - **Callback data ≤ 64 bytes.** Use short prefixes: `c:<shiftId>` confirm, `x:<shiftId>` can't make it, `t:<offerId>` take, `p:<weekStart>` publish.

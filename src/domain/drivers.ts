@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { drivers, events, type Driver } from "../db/schema.js";
+import { drivers, events, shifts, type Driver } from "../db/schema.js";
 
 /** Invite links stop working after this long; the owner can issue a new one. */
 export const INVITE_TTL_MS = 7 * 24 * 3600_000;
@@ -82,7 +82,7 @@ export async function reissueInvite(db: Db, driverId: number, actorId: number, n
 }
 
 /** Deactivate a driver, disconnect Telegram, kill any unused link. History stays. */
-export async function removeDriver(db: Db, driverId: number, actorId: number) {
+export async function removeDriver(db: Db, driverId: number, actorId: number, now = new Date()) {
   return db.transaction(async (tx) => {
     const [before] = await tx.select().from(drivers).where(eq(drivers.id, driverId));
     if (!before || before.isAdmin || !before.active) return undefined;
@@ -96,7 +96,17 @@ export async function removeDriver(db: Db, driverId: number, actorId: number) {
       type: "driver_removed",
       payload: { driverId, name: before.name, tgUserId: before.tgUserId, rotationPosition: before.rotationPosition },
     });
-    return { before, driver: driver! };
+    // Free their shifts that haven't started: drafts stay drafts, live ones become open.
+    const freed = await tx
+      .update(shifts)
+      .set({
+        driverId: null,
+        confirmedAt: null,
+        status: sql`case when ${shifts.status} = 'draft' then 'draft'::shift_status else 'open'::shift_status end`,
+      })
+      .where(and(eq(shifts.driverId, driverId), gt(shifts.startsAt, now), ne(shifts.status, "cancelled")))
+      .returning({ id: shifts.id });
+    return { before, driver: driver!, freed: freed.length };
   });
 }
 

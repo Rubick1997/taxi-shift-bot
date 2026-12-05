@@ -3,10 +3,13 @@ import type { Db } from "../db/client.js";
 import { generateWeek, nextWeekStart, weekShifts, stateOf } from "../domain/schedule.js";
 import type { Logger } from "../logger.js";
 import type { Weekly } from "../services/weekly.js";
+import type { Notifier } from "../bot/notify.js";
 import type { Reminders } from "../services/reminders.js";
 import type { Offers } from "../services/offers.js";
+import { buildExport } from "../services/export.js";
+import { weekStartOf } from "../domain/time.js";
 
-export type TickDeps = { db: Db; log: Logger; zone: string; weekly: Weekly; reminders: Reminders; offers: Offers };
+export type TickDeps = { db: Db; log: Logger; zone: string; weekly: Weekly; reminders: Reminders; offers: Offers; notify: Notifier };
 
 /** Local weekday (1 = Mon) and time, as minutes since midnight. */
 function local(now: Date, zone: string) {
@@ -53,6 +56,17 @@ export async function tick(now: Date, deps: TickDeps): Promise<string[]> {
       });
       if (sent) ran.push("draft_reminder");
     }
+  }
+
+  // Monday from 08:00: spreadsheet backup to the owner (on top of Render's DB
+  // backups). Mondays only: no surprise backup when the bot starts mid-week.
+  if (local(now, zone).weekday === 1 && atOrAfter(now, zone, 1, 8)) {
+    const week = weekStartOf(now, zone);
+    const sent = await weekly.once(`weekly_csv:${week}`, async () => {
+      const files = await buildExport(db, zone);
+      await deps.notify.filesToAdmins(files, "🗂 Weekly backup of the schedule and history. Keep these somewhere safe; nothing to do.");
+    });
+    if (sent) ran.push("weekly_csv");
   }
 
   // Day-before reminder, 9pm re-ping, owner alert 2h before.

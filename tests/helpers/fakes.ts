@@ -11,6 +11,7 @@ export const silentLog = createLogger("silent", false);
 export function fakeNotifier() {
   const sent: { to: string; text: string; buttons: string[] }[] = [];
   const edits: { chatId: number; messageId: number; text: string }[] = [];
+  const files: { name: string; data: string; caption: string }[] = [];
   let nextId = 1;
   const buttons = (opts: unknown) =>
     (((opts as { reply_markup?: { inline_keyboard?: { callback_data?: string }[][] } })?.reply_markup?.inline_keyboard ?? [])
@@ -28,13 +29,16 @@ export function fakeNotifier() {
     edit: async (chatId: number, messageId: number, text: string) => {
       edits.push({ chatId, messageId, text });
     },
+    filesToAdmins: async (fs: { name: string; data: string }[], caption: string) => {
+      files.push(...fs.map((f) => ({ ...f, caption })));
+    },
   };
-  return { notify, sent, edits };
+  return { notify, sent, edits, files };
 }
 
 /** Services + tick deps wired to a fake notifier. */
 export function fakeDeps(db: Db, zone: string) {
-  const { notify, sent, edits } = fakeNotifier();
+  const { notify, sent, edits, files } = fakeNotifier();
   const services = createServices({ db, notify, zone, log: silentLog });
-  return { deps: { db, log: silentLog, zone, ...services }, sent, edits, services };
+  return { deps: { db, log: silentLog, zone, ...services }, sent, edits, files, services };
 }

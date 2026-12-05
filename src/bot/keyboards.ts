@@ -5,7 +5,7 @@ import type { Driver } from "../db/schema.js";
 //   rd:<d>  remove driver (ask)     rc:<d>  remove (confirmed)
 //   rl:<d>  new link (ask)          ry:<d>  new link (confirmed)      x  cancel
 
-export function driverPickerKeyboard(list: Driver[], prefix: "rd" | "rl") {
+export function driverPickerKeyboard(list: Driver[], prefix: string) {
   const kb = new InlineKeyboard();
   for (const d of list) kb.text(d.active ? d.name : `${d.name} (removed)`, `${prefix}:${d.id}`).row();
   return kb.text("Cancel", "x");

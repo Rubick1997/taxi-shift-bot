@@ -174,8 +174,8 @@ describe("publish", () => {
     const res = await weekly.publish(WEEK, ownerId);
     expect(res).toEqual({ changed: 31, notified: 3 });
     const d0 = sent.find((m) => m.to === "D0")!.text;
-    expect(d0).toContain("Wed Jan 13 · Morning 6a–2p · Car 2");
-    expect(d0).toContain("Sat Jan 16 · Morning 6a–2p · Car 1");
+    expect(d0).toContain("Wed, Jan 13 · Morning 6am–2pm · Car 2");
+    expect(d0).toContain("Sat, Jan 16 · Morning 6am–2pm · Car 1");
     expect(sent.some((m) => m.to === "NotConnected")).toBe(false);
     expect(sent.filter((m) => m.to === "admins")).toHaveLength(1);
 
