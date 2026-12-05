@@ -37,6 +37,7 @@ export type ShiftRow = {
   shiftType: ShiftType;
   status: "draft" | "published" | "open" | "cancelled";
   startsAt: Date;
+  endsAt: Date;
   driverId: number | null;
   driverName: string | null;
   vehicleLabel: string;
@@ -58,6 +59,7 @@ function rowsQuery(db: Db) {
       shiftType: shifts.shiftType,
       status: shifts.status,
       startsAt: shifts.startsAt,
+      endsAt: shifts.endsAt,
       driverId: shifts.driverId,
       driverName: drivers.name,
       vehicleLabel: vehicles.label,

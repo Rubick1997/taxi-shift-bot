@@ -18,6 +18,16 @@ export const REASON_TEXT: Record<Reason, string> = {
   weekly_cap: `already has ${WEEKLY_CAP} shifts that week`,
 };
 
+/** The same reasons, addressed to the driver ("you …"). */
+export const REASON_TEXT_YOU: Record<Reason, string> = {
+  inactive: "are removed",
+  unlinked: "aren't connected",
+  same_day: "already work that day",
+  evening_before: "work the evening before",
+  morning_after: "work the morning after",
+  weekly_cap: `already have ${WEEKLY_CAP} shifts that week`,
+};
+
 const addDays = (isoDate: string, n: number) => DateTime.fromISO(isoDate, { zone: "utc" }).plus({ days: n }).toISODate()!;
 const mondayOf = (isoDate: string) => DateTime.fromISO(isoDate, { zone: "utc" }).startOf("week").toISODate()!;
 

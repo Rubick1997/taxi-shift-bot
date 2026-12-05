@@ -54,5 +54,14 @@ export function createNotifier(api: Api, db: Db, log: Logger) {
     }
   }
 
-  return { dm, dmUser, toAdmins };
+  /** Replace a sent message's text and drop its buttons. Best effort. */
+  async function edit(chatId: number, messageId: number, text: string) {
+    try {
+      await api.editMessageText(chatId, messageId, text);
+    } catch (err) {
+      log.debug({ err, chatId, messageId }, "edit failed (deleted, unchanged or too old)");
+    }
+  }
+
+  return { dm, dmUser, toAdmins, edit };
 }

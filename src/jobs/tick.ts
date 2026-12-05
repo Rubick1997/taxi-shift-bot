@@ -4,8 +4,9 @@ import { generateWeek, nextWeekStart, weekShifts, stateOf } from "../domain/sche
 import type { Logger } from "../logger.js";
 import type { Weekly } from "../services/weekly.js";
 import type { Reminders } from "../services/reminders.js";
+import type { Offers } from "../services/offers.js";
 
-export type TickDeps = { db: Db; log: Logger; zone: string; weekly: Weekly; reminders: Reminders };
+export type TickDeps = { db: Db; log: Logger; zone: string; weekly: Weekly; reminders: Reminders; offers: Offers };
 
 /** Local weekday (1 = Mon) and time, as minutes since midnight. */
 function local(now: Date, zone: string) {
@@ -56,6 +57,8 @@ export async function tick(now: Date, deps: TickDeps): Promise<string[]> {
 
   // Day-before reminder, 9pm re-ping, owner alert 2h before.
   ran.push(...(await deps.reminders.run(now)));
+  // Open shift still without a driver 3h before start.
+  ran.push(...(await deps.offers.unfilledAlerts(now)));
 
   if (ran.length) log.info({ ran, now: now.toISOString() }, "tick");
   return ran;

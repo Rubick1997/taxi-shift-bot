@@ -130,6 +130,10 @@ export const OWNER_COMMANDS = [
   { command: "week", description: "This week's schedule (/week next)" },
   { command: "generate", description: "Build next week's draft now" },
   { command: "publish", description: "Publish next week" },
+  { command: "assign", description: "Put a driver on a shift" },
+  { command: "unassign", description: "Take a driver off a shift" },
+  { command: "offer", description: "Offer an open shift to drivers" },
+  { command: "vehicle", description: "Change a shift's car" },
   { command: "rotation", description: "Set drivers' rotation lines" },
   { command: "drivers", description: "List drivers" },
   { command: "adddriver", description: "Add a driver: /adddriver Maria Kim" },
@@ -144,7 +148,11 @@ export const OWNER_HELP =
   "/week – this week's schedule, /week next – next week\n" +
   "/rotation – put drivers on rotation lines L1–L9\n" +
   "/generate – build next week's draft now (otherwise Thursday at noon)\n" +
-  "/publish – publish next week; every driver gets their shifts\n\n" +
+  "/publish – publish next week; every driver gets their shifts\n" +
+  "/assign – put a driver on a shift (or change who drives)\n" +
+  "/unassign – take a driver off a shift\n" +
+  "/offer – offer an open shift; first driver to tap gets it\n" +
+  "/vehicle – change a shift's car\n\n" +
   "Drivers:\n" +
   "/adddriver Maria Kim – add a driver and get their personal link\n" +
   "/drivers – who's connected\n" +

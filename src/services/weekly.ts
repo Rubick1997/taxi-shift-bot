@@ -11,7 +11,7 @@ import { BROADCAST_GAP_MS, type Notifier } from "../bot/notify.js";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const publishKeyboard = (weekStart: string) =>
-  new InlineKeyboard().text("✅ Publish", `p:${weekStart}`);
+  new InlineKeyboard().text("✅ Publish", `p:${weekStart}`).text("✏️ Edit", `ed:${weekStart}`);
 
 export type Weekly = ReturnType<typeof createWeekly>;
 

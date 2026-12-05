@@ -13,12 +13,13 @@ import { scheduleDriverHandlers, scheduleOwnerHandlers } from "./schedule.js";
 import { createServices } from "../services/index.js";
 import { driverHandlers } from "./driver.js";
 import { opsHandlers } from "./ops.js";
+import { editHandlers } from "./edit.js";
 
 export function createBot(token: string, db: Db, log: Logger, zone: string, opts: { allowSimulate?: boolean } = {}) {
   const bot = new Bot<BotContext>(token);
   const notify = createNotifier(bot.api, db, log);
   const services = createServices({ db, notify, zone, log });
-  const { weekly, reminders } = services;
+  const { weekly, reminders, offers } = services;
 
   // Honour 429 retry_after and retry transient network errors.
   bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 60 }));
@@ -85,9 +86,10 @@ export function createBot(token: string, db: Db, log: Logger, zone: string, opts
   const owner = bot.filter((ctx) => Boolean(ctx.driver?.isAdmin));
   owner.use(ownerHandlers(db, log, zone));
   owner.use(scheduleOwnerHandlers(db, weekly, log, zone));
+  owner.use(editHandlers(db, services, notify, log, zone));
   owner.use(opsHandlers(db, services, log, zone, opts.allowSimulate ?? false));
   bot.use(scheduleDriverHandlers(db, zone));
-  bot.use(driverHandlers(db, reminders, notify, log));
+  bot.use(driverHandlers(db, reminders, offers, notify, log));
 
   bot.command("help", async (ctx) => {
     if (ctx.driver?.isAdmin) await ctx.reply(OWNER_HELP);

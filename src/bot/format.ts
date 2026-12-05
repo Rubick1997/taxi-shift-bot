@@ -138,3 +138,14 @@ export function reminderText(s: ShiftLike, now: Date, zone: string): string {
 export function repingText(s: ShiftLike, now: Date, zone: string): string {
   return `🔔 Still need your answer for ${relDay(s.date, now, zone).toLowerCase()}: ${shiftWhat(s)}\n${dayLabel(s.date)}`;
 }
+
+// ---------------------------------------------------------------- open shifts
+
+/** "Tue Dec 8 · Morning 6a–2p · Car 1" */
+export function shiftFull(s: ShiftLike): string {
+  return `${dayLabel(s.date)} · ${SHIFT_NAME[s.shiftType]} ${shiftHours(s.shiftType)} · ${s.vehicleLabel}`;
+}
+
+export function offerText(s: ShiftLike): string {
+  return `🆓 Open shift: ${shiftFull(s)}\n\nWant it? The first driver to tap gets it.`;
+}

@@ -112,6 +112,8 @@ export function scheduleOwnerHandlers(db: Db, weekly: Weekly, log: Logger, zone:
         reply_markup: new InlineKeyboard()
           .text(`⚠️ Publish with ${empty} empty`, `pp:${week}`)
           .row()
+          .text("✏️ Fill them first", `ed:${week}`)
+          .row()
           .text("« Not yet", `pb:${week}`),
       });
     }

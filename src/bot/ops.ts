@@ -29,7 +29,7 @@ export function opsHandlers(db: Db, services: Services, log: Logger, zone: strin
       const arg = ctx.match.trim();
       const at = parseLocal(arg, zone);
       if (!at) return ctx.reply(await simulateHelp(db, zone));
-      const ran = await services.reminders.run(at.toJSDate());
+      const ran = [...(await services.reminders.run(at.toJSDate())), ...(await services.offers.unfilledAlerts(at.toJSDate()))];
       log.info({ at: at.toISO(), ran }, "simulated reminders");
       await ctx.reply(
         `🧪 Ran reminders as if it were ${at.toFormat("ccc LLL d, HH:mm")}.\n` +
@@ -59,7 +59,7 @@ function parseLocal(arg: string, zone: string): DateTime | null {
 
 async function simulateHelp(db: Db, zone: string): Promise<string> {
   const lines = [
-    "🧪 /simulate runs the reminder jobs as if it were another time (testing only).",
+    "🧪 /simulate runs the reminder and alert jobs as if it were another time (testing only).",
     "Usage: /simulate 2026-12-06 18:00  ·  /simulate tomorrow 21:00",
   ];
   const next = await upcomingUnconfirmed(db, new Date());

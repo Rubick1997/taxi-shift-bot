@@ -106,6 +106,7 @@ describe("reminders via tick()", () => {
       },
       dmUser: async () => undefined,
       toAdmins: async () => {},
+      edit: async () => {},
     };
     const reminders = createReminders({ db, notify: flaky, zone: TZ, log: silentLog });
     expect(await reminders.run(DAY_BEFORE_1800)).toEqual([]);
@@ -135,9 +136,10 @@ describe("confirm and can't make it", () => {
     // Old buttons now do nothing harmful.
     expect((await confirmShift(db, shiftId, peterId, DAY_BEFORE_1800)).kind).toBe("not_yours");
     expect((await cantMakeIt(db, shiftId, peterId, DAY_BEFORE_1800)).kind).toBe("not_yours");
-    // No re-ping or owner "unconfirmed" alert for an open shift.
+    // No re-ping or "unconfirmed" alert for an open shift; the owner gets
+    // the "still no driver" alert instead (milestone 5).
     expect(await tick(DAY_BEFORE_2100, deps)).toEqual([]);
-    expect(await tick(SHIFT_DAY_0400, deps)).toEqual([]);
+    expect(await tick(SHIFT_DAY_0400, deps)).toEqual(["owner_unfilled"]);
   });
 
   it("can't drop a shift that already started", async () => {

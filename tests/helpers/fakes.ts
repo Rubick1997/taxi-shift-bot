@@ -10,6 +10,7 @@ export const silentLog = createLogger("silent", false);
 /** Records every message instead of calling Telegram. */
 export function fakeNotifier() {
   const sent: { to: string; text: string; buttons: string[] }[] = [];
+  const edits: { chatId: number; messageId: number; text: string }[] = [];
   let nextId = 1;
   const buttons = (opts: unknown) =>
     (((opts as { reply_markup?: { inline_keyboard?: { callback_data?: string }[][] } })?.reply_markup?.inline_keyboard ?? [])
@@ -18,19 +19,22 @@ export function fakeNotifier() {
   const notify: Notifier = {
     dm: async (d: Driver, text: string, opts?: unknown) => {
       sent.push({ to: d.name, text, buttons: buttons(opts) });
-      return { message_id: nextId++ } as Message.TextMessage;
+      return { message_id: nextId++, chat: { id: d.tgUserId ?? 0 } } as Message.TextMessage;
     },
     dmUser: async () => undefined,
     toAdmins: async (text: string, opts?: unknown) => {
       sent.push({ to: "admins", text, buttons: buttons(opts) });
     },
+    edit: async (chatId: number, messageId: number, text: string) => {
+      edits.push({ chatId, messageId, text });
+    },
   };
-  return { notify, sent };
+  return { notify, sent, edits };
 }
 
 /** Services + tick deps wired to a fake notifier. */
 export function fakeDeps(db: Db, zone: string) {
-  const { notify, sent } = fakeNotifier();
+  const { notify, sent, edits } = fakeNotifier();
   const services = createServices({ db, notify, zone, log: silentLog });
-  return { deps: { db, log: silentLog, zone, ...services }, sent, services };
+  return { deps: { db, log: silentLog, zone, ...services }, sent, edits, services };
 }

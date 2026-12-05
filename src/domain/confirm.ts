@@ -1,5 +1,5 @@
 import { and, eq, isNull } from "drizzle-orm";
-import type { Db } from "../db/client.js";
+import type { Db, DbOrTx } from "../db/client.js";
 import { drivers, events, shifts, slots, vehicles } from "../db/schema.js";
 import type { ShiftType } from "./time.js";
 
@@ -17,7 +17,7 @@ export type ShiftDetail = {
   vehicleLabel: string;
 };
 
-export async function getShift(db: Db, id: number): Promise<ShiftDetail | undefined> {
+export async function getShift(db: DbOrTx, id: number): Promise<ShiftDetail | undefined> {
   const [row] = await db
     .select({
       id: shifts.id,

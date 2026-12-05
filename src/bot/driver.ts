@@ -3,16 +3,20 @@ import type { Db } from "../db/client.js";
 import { cantMakeIt, confirmShift } from "../domain/confirm.js";
 import type { Logger } from "../logger.js";
 import type { Reminders } from "../services/reminders.js";
+import type { Offers } from "../services/offers.js";
+import { takeOffer } from "../domain/offers.js";
+import { REASON_TEXT_YOU } from "../domain/eligibility.js";
 import { confirmKeyboard } from "../services/reminders.js";
 import type { BotContext } from "./context.js";
-import { shiftShort } from "./format.js";
+import { shiftFull, shiftShort } from "./format.js";
 import type { Notifier } from "./notify.js";
 
 // Callback data: c:<shift> confirm · x:<shift> can't make it (ask)
 //                xy:<shift> can't make it (confirmed) · xn:<shift> keep it
+//                t:<offer> take an open shift
 
 /** Driver buttons on reminders. Mounted behind the "connected" gate. */
-export function driverHandlers(db: Db, reminders: Reminders, notify: Notifier, log: Logger) {
+export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, notify: Notifier, log: Logger) {
   const c = new Composer<BotContext>();
 
   /** Append a result line to the tapped message and drop its buttons. */
@@ -80,7 +84,45 @@ export function driverHandlers(db: Db, reminders: Reminders, notify: Notifier, l
     await settle(ctx, "🚫 You're off this shift. The owner has been told.");
     await clearOtherButtons(ctx.api, shiftId, ctx.chat!.id, ctx.callbackQuery.message?.message_id);
     log.info({ shiftId, driverId: me.id }, "can't make it");
-    await notify.toAdmins(`🚫 ${me.name} can't make ${shiftShort(res.shift)}.\n\nThe shift is now open. See /who.`);
+    // Offer it to everyone who can take it, then tell the owner what happened.
+    const offer = await offers.broadcast(shiftId, null);
+    const summary =
+      offer.kind === "not_open"
+        ? "The shift is now open."
+        : offers.broadcastSummary(offer.shift, offer.sent, offer.eligible.length);
+    await notify.toAdmins(`🚫 ${me.name} can't make ${shiftShort(res.shift)}.\n\n${summary}`);
+  });
+
+  // 🙋 Take shift: first tap wins.
+  c.callbackQuery(/^t:(\d+)$/, async (ctx) => {
+    const me = ctx.driver!;
+    const res = await takeOffer(db, Number(ctx.match[1]), me.id);
+    switch (res.kind) {
+      case "taken":
+        await ctx.answerCallbackQuery({ text: "It's yours! ✅" });
+        await ctx.editMessageText(`✅ It's yours: ${shiftFull(res.shift)}\n\nYou're confirmed for it.`);
+        await offers.closeMessages(res.shift, me, ctx.callbackQuery.message?.message_id);
+        await notify.toAdmins(`🙋 ${me.name} took ${shiftShort(res.shift)}. It's covered and confirmed.`);
+        log.info({ shiftId: res.shift.id, driverId: me.id }, "offer taken");
+        return;
+      case "already_filled": {
+        const by = res.by ? `${res.by} already took it.` : "It's already filled.";
+        await ctx.answerCallbackQuery({ text: `Sorry, ${by}` });
+        const text = ctx.callbackQuery.message?.text?.split("\n")[0] ?? "🆓 Open shift";
+        return ctx.editMessageText(`${text}\n\nFilled${res.by ? ` by ${res.by}` : ""}.`);
+      }
+      case "not_eligible":
+        return ctx.answerCallbackQuery({
+          text: `You can't take this one: you ${res.reasons.map((r) => REASON_TEXT_YOU[r]).join("; ")}.`,
+          show_alert: true,
+        });
+      case "started":
+        await ctx.answerCallbackQuery({ text: "This shift has already started." });
+        return ctx.editMessageReplyMarkup();
+      case "gone":
+        await ctx.answerCallbackQuery({ text: "This offer is no longer available." });
+        return ctx.editMessageReplyMarkup();
+    }
   });
 
   return c;
