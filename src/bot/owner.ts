@@ -126,6 +126,10 @@ export function ownerHandlers(db: Db, log: Logger, zone: string) {
 }
 
 export const OWNER_COMMANDS = [
+  { command: "week", description: "This week's schedule (/week next)" },
+  { command: "generate", description: "Build next week's draft now" },
+  { command: "publish", description: "Publish next week" },
+  { command: "rotation", description: "Set drivers' rotation lines" },
   { command: "drivers", description: "List drivers" },
   { command: "adddriver", description: "Add a driver: /adddriver Maria Kim" },
   { command: "relink", description: "New link for a driver" },
@@ -134,7 +138,12 @@ export const OWNER_COMMANDS = [
 ];
 
 export const OWNER_HELP =
-  "Owner commands:\n" +
+  "Schedule:\n" +
+  "/week – this week's schedule, /week next – next week\n" +
+  "/rotation – put drivers on rotation lines L1–L9\n" +
+  "/generate – build next week's draft now (otherwise Thursday at noon)\n" +
+  "/publish – publish next week; every driver gets their shifts\n\n" +
+  "Drivers:\n" +
   "/adddriver Maria Kim – add a driver and get their personal link\n" +
   "/drivers – who's connected\n" +
   "/relink – new link (new phone, expired link, or bring someone back)\n" +

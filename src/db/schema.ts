@@ -42,7 +42,10 @@ export const drivers = pgTable("drivers", {
   // Set when Telegram returns 403 (driver blocked the bot); cleared on /start.
   blockedAt: tsz("blocked_at"),
   createdAt: tsz("created_at").notNull().defaultNow(),
-});
+},
+  // Two drivers on the same rotation position would get the same slots.
+  (t) => [unique("drivers_rotation_position_uq").on(t.rotationPosition)],
+);
 
 export const vehicles = pgTable("vehicles", {
   id: serial("id").primaryKey(),
@@ -131,6 +134,16 @@ export const offerMessages = pgTable(
   },
   (t) => [primaryKey({ columns: [t.offerId, t.driverId] })],
 );
+
+/**
+ * "Do this once" keys for jobs that aren't tied to one shift, e.g.
+ * "preview:2027-01-11" or "publish:2027-01-11:7". Insert first, act only if
+ * the insert happened: the ticker can run twice without sending twice.
+ */
+export const jobRuns = pgTable("job_runs", {
+  key: text("key").primaryKey(),
+  at: tsz("at").notNull().defaultNow(),
+});
 
 export const settings = pgTable("settings", {
   key: text("key").primaryKey(),

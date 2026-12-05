@@ -9,10 +9,13 @@ import type { BotContext } from "./context.js";
 import { PRIVATE_BOT } from "./format.js";
 import { createNotifier } from "./notify.js";
 import { OWNER_COMMANDS, OWNER_HELP, ownerHandlers } from "./owner.js";
+import { scheduleDriverHandlers, scheduleOwnerHandlers } from "./schedule.js";
+import { createWeekly } from "../services/weekly.js";
 
 export function createBot(token: string, db: Db, log: Logger, zone: string) {
   const bot = new Bot<BotContext>(token);
   const notify = createNotifier(bot.api, db, log);
+  const weekly = createWeekly({ db, notify, zone, log });
 
   // Honour 429 retry_after and retry transient network errors.
   bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 60 }));
@@ -76,11 +79,14 @@ export function createBot(token: string, db: Db, log: Logger, zone: string) {
     await ctx.reply(PRIVATE_BOT);
   });
 
-  bot.filter((ctx) => Boolean(ctx.driver?.isAdmin)).use(ownerHandlers(db, log, zone));
+  const owner = bot.filter((ctx) => Boolean(ctx.driver?.isAdmin));
+  owner.use(ownerHandlers(db, log, zone));
+  owner.use(scheduleOwnerHandlers(db, weekly, log, zone));
+  bot.use(scheduleDriverHandlers(db, zone));
 
   bot.command("help", async (ctx) => {
     if (ctx.driver?.isAdmin) await ctx.reply(OWNER_HELP);
-    else await ctx.reply("Your shifts and reminders come here. More commands are coming soon.");
+    else await ctx.reply("/myshifts – your shifts this week and next\n\nWhen a new week is published, I'll send you your shifts here.");
   });
 
   bot.on("callback_query:data", (ctx) => ctx.answerCallbackQuery({ text: "This button has expired." }));
@@ -94,13 +100,13 @@ export function createBot(token: string, db: Db, log: Logger, zone: string) {
     else log.error({ update, err: e }, "handler error");
   });
 
-  return bot;
+  return { bot, weekly };
 }
 
 /** Menu commands: a short list for everyone, the owner list for admins. */
 export async function registerCommands(bot: Bot<BotContext>, db: Db) {
   await bot.api.setMyCommands([
-    { command: "start", description: "Start" },
+    { command: "myshifts", description: "My shifts this week and next" },
     { command: "help", description: "What I can do" },
   ]);
   for (const admin of await reachableAdmins(db)) {

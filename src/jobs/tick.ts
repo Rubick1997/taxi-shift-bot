@@ -1,15 +1,58 @@
+import { DateTime } from "luxon";
 import type { Db } from "../db/client.js";
+import { generateWeek, nextWeekStart, weekShifts, stateOf } from "../domain/schedule.js";
 import type { Logger } from "../logger.js";
+import type { Weekly } from "../services/weekly.js";
 
-export type TickDeps = { db: Db; log: Logger; zone: string };
+export type TickDeps = { db: Db; log: Logger; zone: string; weekly: Weekly };
+
+/** Local weekday (1 = Mon) and time, as minutes since midnight. */
+function local(now: Date, zone: string) {
+  const dt = DateTime.fromJSDate(now, { zone });
+  return { weekday: dt.weekday, minutes: dt.hour * 60 + dt.minute };
+}
+
+/** True from `weekday` at `hh:mm` local until the end of Sunday. */
+function atOrAfter(now: Date, zone: string, weekday: number, hh: number, mm = 0) {
+  const t = local(now, zone);
+  return t.weekday > weekday || (t.weekday === weekday && t.minutes >= hh * 60 + mm);
+}
 
 /**
- * Runs every minute. Each job asks the database "what is due at `now`?"
- * and must be idempotent (notifications table), so running twice in the
- * same minute sends nothing twice. Jobs arrive in milestones 3–6.
+ * Runs every minute. Each job asks "is something due at `now`?" and is
+ * idempotent (job_runs / notifications), so running twice in the same minute,
+ * or catching up after downtime, never sends anything twice.
+ * Returns the names of jobs that did something (for logs and tests).
  */
 export async function tick(now: Date, deps: TickDeps): Promise<string[]> {
+  const { db, zone, weekly, log } = deps;
   const ran: string[] = [];
-  deps.log.trace({ now: now.toISOString() }, "tick");
+  const next = nextWeekStart(now, zone);
+
+  // Thursday 12:00: build next week as a draft and send the owner a preview.
+  if (atOrAfter(now, zone, 4, 12)) {
+    const state = stateOf(await weekShifts(db, next, zone));
+    if (state === "none") {
+      const res = await generateWeek(db, next, zone);
+      if (res.kind === "created") ran.push("generate");
+    }
+    const sent = await weekly.once(`preview:${next}`, async () => {
+      await weekly.sendPreview(next);
+    });
+    if (sent) ran.push("preview");
+  }
+
+  // Saturday 12:00: still a draft? Nudge the owner.
+  if (atOrAfter(now, zone, 6, 12)) {
+    const state = stateOf(await weekShifts(db, next, zone));
+    if (state === "draft") {
+      const sent = await weekly.once(`draft_reminder:${next}`, async () => {
+        await weekly.sendPreview(next, "⏰ Reminder: next week's schedule isn't published yet. Drivers can't see it until you publish.");
+      });
+      if (sent) ran.push("draft_reminder");
+    }
+  }
+
+  if (ran.length) log.info({ ran, now: now.toISOString() }, "tick");
   return ran;
 }

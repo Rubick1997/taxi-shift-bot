@@ -30,7 +30,7 @@ export async function setupTestDb(): Promise<{ db: Db; pool: pg.Pool; reset: () 
   await runMigrations(db);
   const reset = async () => {
     await pool.query(
-      "truncate events, offer_messages, offers, notifications, shifts, drivers, settings restart identity cascade",
+      "truncate events, offer_messages, offers, notifications, shifts, drivers, settings, job_runs restart identity cascade",
     );
     await seed(db, "America/Anchorage");
   };
