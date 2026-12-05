@@ -7,19 +7,19 @@ export const PRIVATE_BOT =
   "🔒 This is a private bot for our drivers.\n\nIf you drive for us, ask the owner for your personal link.";
 
 export function shortDate(d: Date, zone: string): string {
-  return DateTime.fromJSDate(d, { zone }).toFormat("ccc LLL d");
+  return DateTime.fromJSDate(d, { zone }).toFormat("ccc, LLL d");
 }
 
 export function driverStatus(d: Driver, zone: string, now = new Date()): string {
   if (d.tgUserId) return d.blockedAt ? "⛔ blocked the bot" : "✅ connected";
   if (d.inviteCode && d.inviteExpiresAt && d.inviteExpiresAt > now) {
-    return `⏳ link not used yet (until ${shortDate(d.inviteExpiresAt, zone)})`;
+    return `⏳ hasn't tapped their link yet (works until ${shortDate(d.inviteExpiresAt, zone)})`;
   }
-  return "⌛ link expired, use /relink";
+  return "⌛ link expired, send a new one";
 }
 
 export function driverLine(d: Driver, i: number, zone: string): string {
-  const rota = d.rotationPosition === null ? " · not in /rotation" : "";
+  const rota = d.rotationPosition === null ? " · no rotation line" : "";
   return `${i + 1}. ${d.name} — ${driverStatus(d, zone)}${rota}`;
 }
 
@@ -41,18 +41,18 @@ export const SHIFT_EMOJI: Record<ShiftType, string> = { morning: "🌅", midday:
 export const SHIFT_NAME: Record<ShiftType, string> = { morning: "Morning", midday: "Mid-day", evening: "Evening" };
 
 export function fmtHour(h: number): string {
-  if (h === 0 || h === 24) return "12a";
-  if (h === 12) return "12p";
-  return h < 12 ? `${h}a` : `${h - 12}p`;
+  if (h === 0 || h === 24) return "12am";
+  if (h === 12) return "12pm";
+  return h < 12 ? `${h}am` : `${h - 12}pm`;
 }
 
 export function shiftHours(t: ShiftType): string {
   return `${fmtHour(SHIFT_HOURS[t].start)}–${fmtHour(SHIFT_HOURS[t].end)}`;
 }
 
-/** "Mon Jan 11" for a local ISO date. */
+/** "Mon, Jan 11" for a local ISO date. */
 export function dayLabel(isoDate: string): string {
-  return DateTime.fromISO(isoDate).toFormat("ccc LLL d");
+  return DateTime.fromISO(isoDate).toFormat("ccc, LLL d");
 }
 
 const LEGEND = (["morning", "midday", "evening"] as const).map((t) => `${SHIFT_EMOJI[t]} ${shiftHours(t)}`).join("   ");
@@ -96,7 +96,7 @@ export function whoText(days: { label: string; date: string; rows: ShiftRow[] }[
     else for (const r of d.rows) out.push(`${SHIFT_EMOJI[r.shiftType]} ${r.vehicleLabel} · ${whoLabel(r, true)}`);
     out.push("");
   }
-  if (days.every((d) => !d.rows.length)) out.push("Nothing scheduled these two days. Next week: /week next", "");
+  if (days.every((d) => !d.rows.length)) out.push("Nothing scheduled these two days. See 📅 Schedule for next week.", "");
   out.push("✅ confirmed · ⏳ not confirmed yet");
   return out.join("\n");
 }

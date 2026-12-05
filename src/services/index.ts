@@ -9,5 +9,5 @@ export type Services = ReturnType<typeof createServices>;
 
 /** Everything the ticker and the bot handlers share. */
 export function createServices(deps: { db: Db; notify: Notifier; zone: string; log: Logger }) {
-  return { weekly: createWeekly(deps), reminders: createReminders(deps), offers: createOffers(deps) };
+  return { weekly: createWeekly(deps), reminders: createReminders(deps), offers: createOffers(deps), notify: deps.notify };
 }

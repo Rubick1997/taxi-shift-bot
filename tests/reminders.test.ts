@@ -54,7 +54,7 @@ describe("reminders via tick()", () => {
     expect(await tick(DAY_BEFORE_1800, deps)).toEqual(["reminder"]);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.to).toBe("Peter");
-    expect(sent[0]!.text).toContain("Tomorrow: Morning 6a–2p, Car 2");
+    expect(sent[0]!.text).toContain("Tomorrow: Morning 6am–2pm, Car 2");
     expect(sent[0]!.buttons).toEqual([`c:${shiftId}`, `x:${shiftId}`]);
   });
 
@@ -73,7 +73,7 @@ describe("reminders via tick()", () => {
     expect(await tick(SHIFT_DAY_0400, deps)).toEqual(["owner_unconfirmed"]);
     expect(await tick(SHIFT_DAY_0400, deps)).toEqual([]);
     expect(sent.map((m) => m.to)).toEqual(["Peter", "Peter", "admins"]);
-    expect(sent[2]!.text).toBe("⚠️ Peter hasn't confirmed Wed Jan 13 Morning (Car 2).");
+    expect(sent[2]!.text).toBe("⚠️ Peter hasn't confirmed Wed, Jan 13 Morning (Car 2).");
     // Nothing after the shift started.
     expect(await tick(SHIFT_START, deps)).toEqual([]);
   });
@@ -107,6 +107,7 @@ describe("reminders via tick()", () => {
       dmUser: async () => undefined,
       toAdmins: async () => {},
       edit: async () => {},
+      filesToAdmins: async () => {},
     };
     const reminders = createReminders({ db, notify: flaky, zone: TZ, log: silentLog });
     expect(await reminders.run(DAY_BEFORE_1800)).toEqual([]);

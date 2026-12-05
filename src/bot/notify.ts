@@ -1,4 +1,4 @@
-import { GrammyError, type Api } from "grammy";
+import { GrammyError, InputFile, type Api } from "grammy";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { drivers, type Driver } from "../db/schema.js";
@@ -63,5 +63,18 @@ export function createNotifier(api: Api, db: Db, log: Logger) {
     }
   }
 
-  return { dm, dmUser, toAdmins, edit };
+  /** Send files (e.g. CSV backups) to every admin. */
+  async function filesToAdmins(files: { name: string; data: string }[], caption: string) {
+    const admins = await reachableAdmins(db);
+    for (const admin of admins) {
+      for (const [i, f] of files.entries()) {
+        await api.sendDocument(admin.tgUserId!, new InputFile(Buffer.from(f.data, "utf8"), f.name), {
+          caption: i === 0 ? caption : undefined,
+        });
+        await sleep(BROADCAST_GAP_MS);
+      }
+    }
+  }
+
+  return { dm, dmUser, toAdmins, edit, filesToAdmins };
 }

@@ -175,6 +175,6 @@ describe("offer messages and alerts (services)", () => {
     expect(await tick(threeHBefore, deps)).toContain("owner_unfilled");
     expect(await tick(threeHBefore, deps)).not.toContain("owner_unfilled");
     const alert = sent.find((m) => m.text.startsWith("⚠️ Still no driver"))!;
-    expect(alert.text).toContain("Mon Jan 11 Morning (Car 2). It starts in 3h.");
+    expect(alert.text).toContain("Mon, Jan 11 Morning (Car 2). It starts in 3h.");
   });
 });

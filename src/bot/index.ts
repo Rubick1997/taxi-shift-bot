@@ -8,12 +8,15 @@ import type { Logger } from "../logger.js";
 import type { BotContext } from "./context.js";
 import { PRIVATE_BOT } from "./format.js";
 import { createNotifier } from "./notify.js";
-import { OWNER_COMMANDS, OWNER_HELP, ownerHandlers } from "./owner.js";
+import { OWNER_COMMANDS, ownerHandlers } from "./owner.js";
+import { DRIVER_HELP, MENU, OWNER_HELP, driverMenu, ownerMenu } from "./menu.js";
+import { clearPending, waitingFor } from "./prompts.js";
 import { scheduleDriverHandlers, scheduleOwnerHandlers } from "./schedule.js";
 import { createServices } from "../services/index.js";
 import { driverHandlers } from "./driver.js";
 import { opsHandlers } from "./ops.js";
 import { editHandlers } from "./edit.js";
+import { historyHandlers } from "./history.js";
 
 export function createBot(token: string, db: Db, log: Logger, zone: string, opts: { allowSimulate?: boolean } = {}) {
   const bot = new Bot<BotContext>(token);
@@ -44,12 +47,15 @@ export function createBot(token: string, db: Db, log: Logger, zone: string, opts
       switch (res.kind) {
         case "linked":
           log.info({ driverId: res.driver.id }, "driver connected");
-          await ctx.reply(`✅ Hi ${res.driver.name}! You're connected. Your shifts and reminders will come here.`);
+          await ctx.reply(
+            `✅ Hi ${res.driver.name}! You're connected.\n\nYour shifts and reminders will come here.\n\n${DRIVER_HELP}`,
+            { reply_markup: driverMenu() },
+          );
           await notify.toAdmins(`🔗 ${res.driver.name} is connected.`);
           return;
         case "expired":
           await ctx.reply("This link has expired. Ask the owner for a new one.");
-          await notify.toAdmins(`⌛ ${res.driver.name} tried an expired link. Send a new one with /relink.`);
+          await notify.toAdmins(`⌛ ${res.driver.name} tried an expired link. Open 👥 Drivers → 🔗 Send a new link.`);
           return;
         case "other_account":
           await ctx.reply(`This Telegram account is already connected as ${res.driver.name}.`);
@@ -69,8 +75,8 @@ export function createBot(token: string, db: Db, log: Logger, zone: string, opts
     await db.update(drivers).set(patch).where(eq(drivers.id, me.id));
     const name = patch.name ?? me.name;
 
-    if (me.isAdmin) await ctx.reply(`Hi ${name} 👋 You're set up as the owner.\n\n${OWNER_HELP}`);
-    else await ctx.reply(`Hi ${name} 👋 You're connected. Your shifts and reminders will come here.`);
+    if (me.isAdmin) await ctx.reply(`Hi ${name} 👋\n\n${OWNER_HELP}`, { reply_markup: ownerMenu() });
+    else await ctx.reply(`Hi ${name} 👋 You're connected.\n\n${DRIVER_HELP}`, { reply_markup: driverMenu() });
   });
 
   // Lets anyone find their own numeric Telegram id (owner setup). Reveals nothing else.
@@ -83,21 +89,42 @@ export function createBot(token: string, db: Db, log: Logger, zone: string, opts
     await ctx.reply(PRIVATE_BOT);
   });
 
+  // Tapping a menu button cancels any open question ("what's the name?").
+  const menuLabels = new Set<string>(Object.values(MENU));
+  bot.on("message:text", async (ctx, next) => {
+    if (menuLabels.has(ctx.msg.text) || ctx.msg.text.startsWith("/")) clearPending(ctx.from.id);
+    await next();
+  });
+
   const owner = bot.filter((ctx) => Boolean(ctx.driver?.isAdmin));
-  owner.use(ownerHandlers(db, log, zone));
+  const drivers_ = ownerHandlers(db, log, zone);
+  owner.use(drivers_.composer);
   owner.use(scheduleOwnerHandlers(db, weekly, log, zone));
   owner.use(editHandlers(db, services, notify, log, zone));
+  owner.use(historyHandlers(db, log, zone));
   owner.use(opsHandlers(db, services, log, zone, opts.allowSimulate ?? false));
   bot.use(scheduleDriverHandlers(db, zone));
   bot.use(driverHandlers(db, reminders, offers, notify, log));
 
-  bot.command("help", async (ctx) => {
-    if (ctx.driver?.isAdmin) await ctx.reply(OWNER_HELP);
-    else await ctx.reply("/myshifts – your shifts this week and next\n\nWhen a new week is published, I'll send you your shifts here.");
+  // Answers to a question the bot asked ("what's the driver's name?").
+  owner.on("message:text", async (ctx, next) => {
+    const q = waitingFor(ctx.from.id);
+    if (q?.kind === "add_driver_name") return drivers_.addWithName(ctx, ctx.msg.text);
+    await next();
   });
 
-  bot.on("callback_query:data", (ctx) => ctx.answerCallbackQuery({ text: "This button has expired." }));
-  bot.on("message", (ctx) => ctx.reply("I only understand buttons and commands. Try /help."));
+  const help = async (ctx: BotContext) => {
+    if (ctx.driver?.isAdmin) await ctx.reply(OWNER_HELP, { reply_markup: ownerMenu() });
+    else await ctx.reply(DRIVER_HELP, { reply_markup: driverMenu() });
+  };
+  bot.command("help", help);
+  bot.hears(MENU.help, help);
+
+  bot.on("callback_query:data", (ctx) => ctx.answerCallbackQuery({ text: "This button is out of date. Use the menu below." }));
+  bot.on("message", async (ctx) => {
+    const menu = ctx.driver?.isAdmin ? ownerMenu() : driverMenu();
+    await ctx.reply("Please use the buttons at the bottom of the chat. 👇", { reply_markup: menu });
+  });
 
   bot.catch((err) => {
     const e = err.error;
@@ -115,8 +142,8 @@ export function createBot(token: string, db: Db, log: Logger, zone: string, opts
 /** Menu commands: a short list for everyone, the owner list for admins. */
 export async function registerCommands(bot: Bot<BotContext>, db: Db) {
   await bot.api.setMyCommands([
-    { command: "myshifts", description: "My shifts this week and next" },
-    { command: "help", description: "What I can do" },
+    { command: "start", description: "Show the menu" },
+    { command: "help", description: "How this works" },
   ]);
   for (const admin of await reachableAdmins(db)) {
     await bot.api.setMyCommands(OWNER_COMMANDS, { scope: { type: "chat", chat_id: admin.tgUserId! } });

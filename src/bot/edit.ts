@@ -8,6 +8,8 @@ import { getDriver } from "../domain/drivers.js";
 import { getShift, type ShiftDetail } from "../domain/confirm.js";
 import { REASON_TEXT } from "../domain/eligibility.js";
 import { nextWeekStart, shiftsOn } from "../domain/schedule.js";
+import { weekStartOf } from "../domain/time.js";
+import { MENU } from "./menu.js";
 import type { Logger } from "../logger.js";
 import type { Services } from "../services/index.js";
 import type { BotContext } from "./context.js";
@@ -15,7 +17,7 @@ import { SHIFT_EMOJI, dayLabel, shiftFull, shiftShort, whoLabel } from "./format
 import type { Notifier } from "./notify.js";
 
 // Shift editor callback data (≤ 64 bytes):
-//   sl              day list                 sd:<date>        shifts on a day
+//   cal:<week>      calendar for a week      sd:<date>        shifts on a day
 //   ss:<s>          shift card               sp:<s>           driver picker
 //   sa:<s>:<d>      assign d                 sf:<s>:<d>       assign d despite warnings
 //   su:<s>          remove driver (ask)      sux:<s>          remove driver (confirmed)
@@ -35,27 +37,43 @@ export function editHandlers(db: Db, services: Services, notify: Notifier, log: 
 
   // ------------------------------------------------------------ pickers
 
-  /** Days from today to the end of next week that have shifts. */
-  async function dayList(intro: string) {
-    const rows = await db
-      .selectDistinct({ date: shifts.date })
-      .from(shifts)
-      .where(and(gte(shifts.date, today()), lte(shifts.date, lastDay()), ne(shifts.status, "cancelled")))
-      .orderBy(asc(shifts.date));
-    if (!rows.length) return { text: "No shifts from today through next week. Build next week with /generate.", kb: undefined };
+  /**
+   * A one-week calendar: day names across, dates below (days with shifts are
+   * tappable), and ◀ ▶ to move between weeks.
+   */
+  async function calendar(week: string, intro: string) {
+    const days = Array.from({ length: 7 }, (_, i) => DateTime.fromISO(week).plus({ days: i }).toISODate()!);
+    const withShifts = new Set(
+      (
+        await db
+          .selectDistinct({ date: shifts.date })
+          .from(shifts)
+          .where(and(gte(shifts.date, days[0]!), lte(shifts.date, days[6]!), ne(shifts.status, "cancelled")))
+      ).map((r) => r.date),
+    );
     const kb = new InlineKeyboard();
-    rows.forEach((r, i) => {
-      kb.text(DateTime.fromISO(r.date).toFormat("ccc d"), `sd:${r.date}`);
-      if (i % 4 === 3) kb.row();
-    });
-    return { text: `${intro}\n\nPick a day:`, kb };
+    for (const name of ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]) kb.text(name, "noop");
+    kb.row();
+    for (const d of days) {
+      const n = DateTime.fromISO(d).day;
+      const isToday = d === today();
+      kb.text(withShifts.has(d) ? (isToday ? `[${n}]` : `${n}`) : "·", withShifts.has(d) ? `sd:${d}` : "noop");
+    }
+    kb.row()
+      .text("◀", `cal:${DateTime.fromISO(week).minus({ weeks: 1 }).toISODate()}`)
+      .text(DateTime.fromISO(week).toFormat("LLL d") + " – " + DateTime.fromISO(days[6]!).toFormat("LLL d"), "noop")
+      .text("▶", `cal:${DateTime.fromISO(week).plus({ weeks: 1 }).toISODate()}`);
+    const note = withShifts.size ? "Tap a day:" : "No shifts this week yet (· = nothing scheduled). Use ▶ for next week.";
+    return { text: `${intro}\n\n${note}`, kb };
   }
+
+  const thisWeek = () => weekStartOf(new Date(), zone);
 
   async function dayView(date: string) {
     const rows = await shiftsOn(db, [date]);
     const kb = new InlineKeyboard();
     for (const r of rows) kb.text(`${SHIFT_EMOJI[r.shiftType]} ${r.vehicleLabel} · ${whoLabel(r, true)}`, `ss:${r.id}`).row();
-    kb.text("« Days", "sl");
+    kb.text("« Calendar", `cal:${weekStartOf(DateTime.fromISO(date, { zone }), zone)}`);
     return { text: `${dayLabel(date)}: pick a shift`, kb };
   }
 
@@ -88,48 +106,59 @@ export function editHandlers(db: Db, services: Services, notify: Notifier, log: 
 
   // ------------------------------------------------------------ entry points
 
-  const entry = (intro: string) => async (ctx: BotContext) => {
-    const v = await dayList(intro);
+  const INTRO = "✏️ Change a shift: pick the day, then the shift.";
+  const openCalendar = async (ctx: BotContext) => {
+    const v = await calendar(thisWeek(), INTRO);
     await ctx.reply(v.text, { reply_markup: v.kb });
   };
-  c.command("assign", entry("👤 Assign or change a shift's driver."));
-  c.command("unassign", entry("➖ Take a driver off a shift. It becomes open."));
-  c.command("vehicle", entry("🚗 Change the car for a shift."));
+  c.hears(MENU.change, openCalendar);
+  c.command(["assign", "unassign", "vehicle"], openCalendar);
 
-  // Draft preview "✏️ Edit" button.
+  // "✏️ Edit" on a draft week: open the calendar on that week.
   c.callbackQuery(/^ed:(.+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
-    const v = await dayList("✏️ Edit the schedule.");
+    const week = isDate(ctx.match[1]!) ? ctx.match[1]! : thisWeek();
+    const v = await calendar(week, INTRO);
     await ctx.reply(v.text, { reply_markup: v.kb });
   });
 
-  c.command("offer", async (ctx) => {
+  c.callbackQuery(/^cal:(.+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    if (!isDate(ctx.match[1]!)) return;
+    const v = await calendar(ctx.match[1]!, INTRO);
+    await ctx.editMessageText(v.text, { reply_markup: v.kb });
+  });
+
+  c.callbackQuery("noop", (ctx) => ctx.answerCallbackQuery());
+
+  // 🆓 Open shifts: everything without a driver, from now through next week.
+  const openShifts = async (ctx: BotContext) => {
     const open = await db
       .select({ id: shifts.id })
       .from(shifts)
       .where(
         and(
-          inArray(shifts.status, ["open", "published"]),
+          inArray(shifts.status, ["open", "published", "draft"]),
           isNull(shifts.driverId),
           gte(shifts.startsAt, new Date()),
           lte(shifts.date, lastDay()),
         ),
       )
       .orderBy(asc(shifts.startsAt));
-    if (!open.length) return ctx.reply("No unfilled shifts from now through next week. 🎉");
+    if (!open.length) return void (await ctx.reply("🎉 Every shift from now through next week has a driver."));
     const kb = new InlineKeyboard();
     for (const { id } of open.slice(0, 40)) {
       const s = (await getShift(db, id))!;
-      kb.text(`${s.status === "open" ? "🆓" : "—"} ${shiftShort(s)}`, `so:${id}`).row();
+      const tag = s.status === "open" ? "🆓" : s.status === "draft" ? "📝" : "—";
+      kb.text(`${tag} ${shiftShort(s)}`, `ss:${id}`).row();
     }
-    await ctx.reply("📣 Which shift should I offer to the drivers? (🆓 = a driver dropped it)", { reply_markup: kb });
-  });
-
-  c.callbackQuery("sl", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const v = await dayList("✏️ Edit the schedule.");
-    await ctx.editMessageText(v.text, { reply_markup: v.kb });
-  });
+    await ctx.reply(
+      `🆓 Shifts that need a driver (${open.length})\n\n🆓 a driver dropped out · — never filled · 📝 in a draft week\n\nTap one to offer it to everyone or pick a driver:`,
+      { reply_markup: kb },
+    );
+  };
+  c.hears(MENU.open, openShifts);
+  c.command("offer", openShifts);
 
   c.callbackQuery(/^sd:(.+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -150,7 +179,7 @@ export function editHandlers(db: Db, services: Services, notify: Notifier, log: 
     const s = await getShift(db, Number(ctx.match[1]));
     if (!s) return ctx.editMessageText("That shift no longer exists.");
     const list = (await candidates(db, s)).filter((x) => x.driver.id !== s.driverId);
-    if (!list.length) return showCard(ctx, s.id, "No other drivers. Add one with /adddriver.");
+    if (!list.length) return showCard(ctx, s.id, "No other drivers. Add one in 👥 Drivers.");
     list.sort((a, b) => Number(b.check.ok) - Number(a.check.ok));
     const kb = new InlineKeyboard();
     for (const x of list) kb.text(`${x.check.ok ? "" : "⚠️ "}${x.driver.name}`, `sa:${s.id}:${x.driver.id}`).row();

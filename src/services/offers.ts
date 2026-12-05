@@ -60,7 +60,7 @@ export function createOffers(deps: { db: Db; notify: Notifier; log: Logger }) {
 
   /** Owner-facing summary after a broadcast. */
   function broadcastSummary(shift: ShiftDetail, sent: number, eligible: number) {
-    if (eligible === 0) return `🆓 ${shiftShort(shift)} is open, but no driver can take it (rest rules or weekly limit). Use /assign to pick someone anyway.`;
+    if (eligible === 0) return `🆓 ${shiftShort(shift)} is open, but no driver can take it (rest rules or weekly limit). Open 🆓 Open shifts to pick someone anyway.`;
     return `📣 Offered ${shiftShort(shift)} to ${eligible} driver(s). First to tap gets it; I'll tell you who.` + (sent < eligible ? ` (${eligible - sent} already had it.)` : "");
   }
 
@@ -81,7 +81,7 @@ export function createOffers(deps: { db: Db; notify: Notifier; log: Logger }) {
         const when = mins >= 90 ? `${Math.round(mins / 60)}h` : `${mins} min`;
         await notify.toAdmins(`⚠️ Still no driver for ${shiftShort(shift)}. It starts in ${when}.
 
-Use /assign to pick someone, or /offer to send it again.`);
+Open 🆓 Open shifts to pick someone or offer it again.`);
         ran.push("owner_unfilled");
       } catch (err) {
         await releaseOnce(db, key);
