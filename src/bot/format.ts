@@ -96,6 +96,7 @@ export function whoText(days: { label: string; date: string; rows: ShiftRow[] }[
     else for (const r of d.rows) out.push(`${SHIFT_EMOJI[r.shiftType]} ${r.vehicleLabel} · ${whoLabel(r, true)}`);
     out.push("");
   }
+  if (days.every((d) => !d.rows.length)) out.push("Nothing scheduled these two days. Next week: /week next", "");
   out.push("✅ confirmed · ⏳ not confirmed yet");
   return out.join("\n");
 }
