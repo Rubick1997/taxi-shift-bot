@@ -18,6 +18,7 @@ import type { Notifier } from "./notify.js";
 
 // Shift editor callback data (≤ 64 bytes):
 //   cal:<week>      calendar for a week      sd:<date>        shifts on a day
+//   noop:hdr        day-name tapped          noop:empty       a "·" day tapped (explain only)
 //   ss:<s>          shift card               sp:<s>           driver picker
 //   sa:<s>:<d>      assign d                 sf:<s>:<d>       assign d despite warnings
 //   su:<s>          remove driver (ask)      sux:<s>          remove driver (confirmed)
@@ -52,19 +53,23 @@ export function editHandlers(db: Db, services: Services, notify: Notifier, log: 
       ).map((r) => r.date),
     );
     const kb = new InlineKeyboard();
-    for (const name of ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]) kb.text(name, "noop");
+    for (const name of ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]) kb.text(name, "noop:hdr");
     kb.row();
     for (const d of days) {
       const n = DateTime.fromISO(d).day;
       const isToday = d === today();
-      kb.text(withShifts.has(d) ? (isToday ? `[${n}]` : `${n}`) : "·", withShifts.has(d) ? `sd:${d}` : "noop");
+      kb.text(withShifts.has(d) ? (isToday ? `[${n}]` : `${n}`) : "·", withShifts.has(d) ? `sd:${d}` : "noop:empty");
     }
     kb.row()
       .text("◀", `cal:${DateTime.fromISO(week).minus({ weeks: 1 }).toISODate()}`)
-      .text(DateTime.fromISO(week).toFormat("LLL d") + " – " + DateTime.fromISO(days[6]!).toFormat("LLL d"), "noop")
+      .text(week === thisWeek() ? "· Today ·" : "Today", `cal:${thisWeek()}`)
       .text("▶", `cal:${DateTime.fromISO(week).plus({ weeks: 1 }).toISODate()}`);
-    const note = withShifts.size ? "Tap a day:" : "No shifts this week yet (· = nothing scheduled). Use ▶ for next week.";
-    return { text: `${intro}\n\n${note}`, kb };
+    const range = `${DateTime.fromISO(week).toFormat("ccc, LLL d")} – ${DateTime.fromISO(days[6]!).toFormat("ccc, LLL d")}`;
+    const label = week === thisWeek() ? "This week" : week === nextWeekStart(new Date(), zone) ? "Next week" : "Week";
+    const note = withShifts.size
+      ? "Tap a date. · means nothing is scheduled that day."
+      : "Nothing scheduled this week yet. Tap ▶ for the next week.";
+    return { text: `${intro}\n\n📆 ${label}: ${range}\n${note}`, kb };
   }
 
   const thisWeek = () => weekStartOf(new Date(), zone);
@@ -129,7 +134,8 @@ export function editHandlers(db: Db, services: Services, notify: Notifier, log: 
     await ctx.editMessageText(v.text, { reply_markup: v.kb });
   });
 
-  c.callbackQuery("noop", (ctx) => ctx.answerCallbackQuery());
+  c.callbackQuery("noop:hdr", (ctx) => ctx.answerCallbackQuery({ text: "Tap a date in the row below." }));
+  c.callbackQuery("noop:empty", (ctx) => ctx.answerCallbackQuery({ text: "Nothing is scheduled that day." }));
 
   // 🆓 Open shifts: everything without a driver, from now through next week.
   const openShifts = async (ctx: BotContext) => {
