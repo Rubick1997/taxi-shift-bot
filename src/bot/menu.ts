@@ -34,7 +34,7 @@ export const OWNER_HELP = [
   `${MENU.schedule}: the week's schedule. Build next week, publish it, set the rotation.`,
   `${MENU.change}: pick a day on the calendar, then change the driver or the car.`,
   `${MENU.open}: shifts that need a driver. Offer them to everyone or pick someone.`,
-  `${MENU.drivers}: add a driver, send a new link, remove someone, see history.`,
+  `${MENU.drivers}: tap a driver to see their shifts, give them a shift or take them off one, set their rotation line, or send a new link.`,
   `${MENU.more}: download your data, and this help.`,
   "",
   "Every Thursday at noon I prepare next week and send it to you to check and publish.",

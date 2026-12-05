@@ -17,6 +17,7 @@ import { driverHandlers } from "./driver.js";
 import { opsHandlers } from "./ops.js";
 import { editHandlers } from "./edit.js";
 import { historyHandlers } from "./history.js";
+import { driverProfileHandlers } from "./driver-profile.js";
 
 export function createBot(token: string, db: Db, log: Logger, zone: string, opts: { allowSimulate?: boolean } = {}) {
   const bot = new Bot<BotContext>(token);
@@ -99,6 +100,7 @@ export function createBot(token: string, db: Db, log: Logger, zone: string, opts
   const owner = bot.filter((ctx) => Boolean(ctx.driver?.isAdmin));
   const drivers_ = ownerHandlers(db, log, zone);
   owner.use(drivers_.composer);
+  owner.use(driverProfileHandlers(db, services, log, zone));
   owner.use(scheduleOwnerHandlers(db, weekly, log, zone));
   owner.use(editHandlers(db, services, notify, log, zone));
   owner.use(historyHandlers(db, log, zone));

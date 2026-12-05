@@ -215,17 +215,11 @@ export function editHandlers(db: Db, services: Services, notify: Notifier, log: 
     }
     await ctx.answerCallbackQuery({ text: `${res.newDriver.name} assigned` });
     log.info({ shiftId, driverId, overridden: res.overridden }, "owner assigned");
-    if (isLive(res.shift)) {
-      await notifyChange(res.shift, res.newDriver, res.previous);
-      await offers.closeMessages(res.shift, res.newDriver);
-    }
+    await services.changes.assigned(res.shift, res.newDriver, res.previous);
     await showCard(ctx, shiftId, isLive(res.shift) ? `👍 ${res.newDriver.name} has been told.` : undefined);
   }
 
-  async function notifyChange(s: ShiftDetail, added?: Driver, removed?: Driver) {
-    if (added) await notify.dm(added, `📅 New shift for you: ${shiftFull(s)}\n\nYou'll get a reminder the day before.`);
-    if (removed) await notify.dm(removed, `ℹ️ You're no longer on ${shiftFull(s)}. The owner changed the schedule.`);
-  }
+
 
   c.callbackQuery(/^sa:(\d+):(\d+)$/, (ctx) => doAssign(ctx, Number(ctx.match[1]), Number(ctx.match[2]), false));
   c.callbackQuery(/^sf:(\d+):(\d+)$/, (ctx) => doAssign(ctx, Number(ctx.match[1]), Number(ctx.match[2]), true));
@@ -250,7 +244,7 @@ export function editHandlers(db: Db, services: Services, notify: Notifier, log: 
     }
     await ctx.answerCallbackQuery({ text: `${res.previous.name} removed` });
     log.info({ shiftId: res.shift.id, driverId: res.previous.id }, "owner unassigned");
-    if (isLive(res.shift)) await notifyChange(res.shift, undefined, res.previous);
+    await services.changes.unassigned(res.shift, res.previous);
     await showCard(ctx, res.shift.id, isLive(res.shift) ? "It's open now. Assign someone, or offer it to the drivers." : undefined);
   });
 

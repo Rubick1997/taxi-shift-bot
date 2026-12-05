@@ -4,7 +4,7 @@ import type { Driver } from "../db/schema.js";
 import { addDriver, getDriver, inviteLink, listDrivers, reissueInvite, removeDriver } from "../domain/drivers.js";
 import type { Logger } from "../logger.js";
 import type { BotContext } from "./context.js";
-import { driverLine, inviteMessage, shortDate } from "./format.js";
+import { inviteMessage, shortDate } from "./format.js";
 import { confirmKeyboard, driverPickerKeyboard } from "./keyboards.js";
 import { MENU } from "./menu.js";
 import { ask, clearPending } from "./prompts.js";
@@ -12,17 +12,8 @@ import { ask, clearPending } from "./prompts.js";
 // Drivers screen callback data:
 //   da  add a driver (asks for the name)   dl  new link (pick)    dr  remove (pick)
 //   rl:<d> / ry:<d>  new link (ask/confirmed)   rd:<d> / rc:<d>  remove (ask/confirmed)
-//   rv0 rotation lines (new message)       dh  history (pick)     x   cancel
-
-export const driversKeyboard = () =>
-  new InlineKeyboard()
-    .text("➕ Add a driver", "da")
-    .row()
-    .text("🔗 Send a new link", "dl")
-    .text("🗑 Remove a driver", "dr")
-    .row()
-    .text("🔁 Rotation lines", "rv0")
-    .text("📜 History", "dh");
+//   dh  history (pick)                     x   cancel
+// The 👥 Drivers list and each driver's page live in driver-profile.ts.
 
 /** Admin-only driver management. Mounted behind the admin gate. */
 export function ownerHandlers(db: Db, log: Logger, zone: string) {
@@ -42,24 +33,6 @@ export function ownerHandlers(db: Db, log: Logger, zone: string) {
       reply_markup: new InlineKeyboard().url("🚕 Connect", link),
     });
   }
-
-  // ------------------------------------------------------------ list
-
-  async function driversText() {
-    const everyone = await listDrivers(db, { includeInactive: true });
-    const list = everyone.filter((d) => d.active);
-    const lines = [`👥 Drivers (${list.length})`, ""];
-    lines.push(...(list.length ? list.map((d, i) => driverLine(d, i, zone)) : ["No drivers yet. Tap ➕ Add a driver."]));
-    const removed = everyone.length - list.length;
-    if (removed > 0) lines.push("", `${removed} removed. "Send a new link" brings someone back.`);
-    return lines.join("\n");
-  }
-
-  const showDrivers = async (ctx: BotContext) => {
-    await ctx.reply(await driversText(), { reply_markup: driversKeyboard() });
-  };
-  c.command("drivers", showDrivers);
-  c.hears(MENU.drivers, showDrivers);
 
   // ------------------------------------------------------------ add
 
@@ -162,7 +135,7 @@ export function ownerHandlers(db: Db, log: Logger, zone: string) {
     const d = await getDriver(db, Number(ctx.match[1]));
     if (!d || !d.active) return ctx.editMessageText("That driver is already removed.");
     await ctx.editMessageText(
-      `Remove ${d.name}?\n\nThey'll stop getting shifts and messages, and their link stops working. Their history is kept, and "Send a new link" brings them back.`,
+      `Remove ${d.name}?\n\nThey'll stop getting shifts and messages, and their link stops working. Any shifts they still have coming up become open. Their history is kept, and you can bring them back later from 👥 Drivers.`,
       { reply_markup: confirmKeyboard("🗑 Yes, remove", `rc:${d.id}`) },
     );
   });
@@ -172,7 +145,10 @@ export function ownerHandlers(db: Db, log: Logger, zone: string) {
     const res = await removeDriver(db, Number(ctx.match[1]), actor(ctx));
     if (!res) return ctx.editMessageText("That driver is already removed.");
     log.info({ driverId: res.driver.id }, "driver removed");
-    await ctx.editMessageText(`🗑 Removed ${res.before.name}.`);
+    const freed = res.freed ? ` ${res.freed} upcoming shift(s) are open now: see 🆓 Open shifts.` : "";
+    await ctx.editMessageText(`🗑 Removed ${res.before.name}.${freed}`, {
+      reply_markup: new InlineKeyboard().text("« All drivers", "dv"),
+    });
   });
 
   c.callbackQuery("x", async (ctx) => {

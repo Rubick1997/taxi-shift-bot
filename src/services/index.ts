@@ -4,10 +4,18 @@ import type { Notifier } from "../bot/notify.js";
 import { createReminders } from "./reminders.js";
 import { createWeekly } from "./weekly.js";
 import { createOffers } from "./offers.js";
+import { createChanges } from "./changes.js";
 
 export type Services = ReturnType<typeof createServices>;
 
 /** Everything the ticker and the bot handlers share. */
 export function createServices(deps: { db: Db; notify: Notifier; zone: string; log: Logger }) {
-  return { weekly: createWeekly(deps), reminders: createReminders(deps), offers: createOffers(deps), notify: deps.notify };
+  const offers = createOffers(deps);
+  return {
+    weekly: createWeekly(deps),
+    reminders: createReminders(deps),
+    offers,
+    changes: createChanges({ notify: deps.notify, offers }),
+    notify: deps.notify,
+  };
 }
