@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cantMakeKeyboard } from "../src/bot/schedule.js";
+import { cantMakeKeyboard } from "../src/bot/ui/keyboards.js";
 import type { ShiftRow } from "../src/domain/schedule.js";
 
 const row = (id: number, date: string, startsAt: string): ShiftRow => ({

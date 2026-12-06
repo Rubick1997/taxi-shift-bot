@@ -114,15 +114,20 @@ export const notifications = pgTable(
   (t) => [unique("notifications_idem_uq").on(t.shiftId, t.driverId, t.kind)],
 );
 
-export const offers = pgTable("offers", {
-  id: serial("id").primaryKey(),
-  shiftId: integer("shift_id")
-    .notNull()
-    .references(() => shifts.id, { onDelete: "cascade" }),
-  createdAt: tsz("created_at").notNull().defaultNow(),
-  filledBy: integer("filled_by").references(() => drivers.id),
-  filledAt: tsz("filled_at"),
-});
+export const offers = pgTable(
+  "offers",
+  {
+    id: serial("id").primaryKey(),
+    shiftId: integer("shift_id")
+      .notNull()
+      .references(() => shifts.id, { onDelete: "cascade" }),
+    createdAt: tsz("created_at").notNull().defaultNow(),
+    filledBy: integer("filled_by").references(() => drivers.id),
+    filledAt: tsz("filled_at"),
+  },
+  // Postgres doesn't index FK columns; offers are looked up (and cascaded) by shift.
+  (t) => [index("offers_shift_idx").on(t.shiftId)],
+);
 
 export const offerMessages = pgTable(
   "offer_messages",
@@ -164,7 +169,12 @@ export const events = pgTable(
     shiftId: integer("shift_id").references(() => shifts.id, { onDelete: "set null" }),
     payload: jsonb("payload").notNull().default({}),
   },
-  (t) => [index("events_at_idx").on(t.at), index("events_shift_idx").on(t.shiftId)],
+  (t) => [
+    index("events_at_idx").on(t.at),
+    index("events_shift_idx").on(t.shiftId),
+    // /history <driver> filters by actor.
+    index("events_actor_idx").on(t.actorDriverId),
+  ],
 );
 
 /**

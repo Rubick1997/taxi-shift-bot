@@ -1,4 +1,3 @@
-import { InlineKeyboard } from "grammy";
 import type { Db } from "../db/client.js";
 import type { Driver } from "../db/schema.js";
 import type { ShiftDetail } from "../domain/confirm.js";
@@ -8,15 +7,15 @@ import { and, eq, gt, inArray, isNull, lte } from "drizzle-orm";
 import { drivers, events, shifts } from "../db/schema.js";
 import { getShift } from "../domain/confirm.js";
 import type { Logger } from "../logger.js";
-import { offerText, shiftFull, shiftShort } from "../bot/format.js";
+import { offerText } from "../bot/format/messages.js";
+import { shiftFull, shiftShort } from "../bot/format/shift.js";
+import { takeKeyboard } from "../bot/ui/keyboards.js";
 import { BROADCAST_GAP_MS, type Notifier } from "../bot/notify.js";
+import { HOUR_MS, MINUTE_MS, sleep } from "../util.js";
 
 /** Alert the owner when an open shift still has no driver this close to start. */
-export const UNFILLED_ALERT_LEAD_MS = 3 * 3600_000;
+export const UNFILLED_ALERT_LEAD_MS = 3 * HOUR_MS;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-export const takeKeyboard = (offerId: number) => new InlineKeyboard().text("🙋 Take shift", `t:${offerId}`);
 
 export type Offers = ReturnType<typeof createOffers>;
 
@@ -101,7 +100,7 @@ export function createOffers(deps: { db: Db; notify: Notifier; log: Logger }) {
       if (!(await claimOnce(db, key))) continue;
       try {
         const shift = (await getShift(db, id))!;
-        const mins = Math.round((shift.startsAt.getTime() - now.getTime()) / 60_000);
+        const mins = Math.round((shift.startsAt.getTime() - now.getTime()) / MINUTE_MS);
         const when = mins >= 90 ? `${Math.round(mins / 60)}h` : `${mins} min`;
         await notify.toAdmins(`⚠️ Still no driver for ${shiftShort(shift)}. It starts in ${when}.
 

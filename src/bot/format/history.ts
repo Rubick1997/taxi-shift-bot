@@ -1,9 +1,9 @@
 import { DateTime } from "luxon";
-import type { EventRow } from "../domain/history.js";
-import { REASON_TEXT, type Reason } from "../domain/eligibility.js";
-import type { ShiftRow } from "../domain/schedule.js";
-import { SHIFT_NAME, dayLabel, shiftHours } from "./format.js";
-import { describeDays } from "../domain/regular.js";
+import type { EventRow } from "../../domain/history.js";
+import { REASON_TEXT, type Reason } from "../../domain/eligibility.js";
+import type { ShiftRow } from "../../domain/schedule.js";
+import { SHIFT_NAME, dayLabel, shiftFull } from "./shift.js";
+import { describeDays } from "../../domain/regular.js";
 
 /** "Tue, Dec 8 Morning" for an event's shift, or "" if none. */
 function shiftOf(e: EventRow): string {
@@ -80,7 +80,7 @@ export function historyText(
   lines.push(`🚕 Shifts (${shifts.length})`);
   if (!shifts.length) lines.push("None.");
   for (const r of shifts) {
-    lines.push(`${dayLabel(r.date)} · ${SHIFT_NAME[r.shiftType]} ${shiftHours(r.shiftType)} · ${r.vehicleLabel}${r.confirmedAt ? " ✅" : ""}`);
+    lines.push(`${shiftFull(r)}${r.confirmedAt ? " ✅" : ""}`);
   }
   lines.push("", "🗒 What happened");
   if (!events.length) lines.push("Nothing recorded.");

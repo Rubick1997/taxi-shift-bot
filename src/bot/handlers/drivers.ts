@@ -1,13 +1,16 @@
 import { Composer, InlineKeyboard } from "grammy";
-import type { Db } from "../db/client.js";
-import type { Driver } from "../db/schema.js";
-import { addDriver, getDriver, inviteLink, listDrivers, reissueInvite, removeDriver } from "../domain/drivers.js";
-import type { Logger } from "../logger.js";
-import type { BotContext } from "./context.js";
-import { inviteMessage, shortDate } from "./format.js";
-import { confirmKeyboard, driverPickerKeyboard } from "./keyboards.js";
-import { MENU } from "./menu.js";
-import { ask, clearPending } from "./prompts.js";
+import type { Db } from "../../db/client.js";
+import type { Driver } from "../../db/schema.js";
+import { addDriver, getDriver, inviteLink, listDrivers, reissueInvite, removeDriver } from "../../domain/drivers.js";
+import type { Logger } from "../../logger.js";
+import { me, type BotContext } from "../context.js";
+import { cb } from "../callbacks.js";
+import { tap } from "../ui/view.js";
+import { inviteMessage } from "../format/messages.js";
+import { shortDate } from "../format/shift.js";
+import { yesCancelKeyboard, driverPickerKeyboard } from "../ui/keyboards.js";
+import { MENU } from "../ui/menu.js";
+import { ask, clearPending, waitingFor } from "../prompts.js";
 
 // Drivers screen callback data:
 //   da  add a driver (asks for the name)   dl  new link (pick)    dr  remove (pick)
@@ -18,7 +21,7 @@ import { ask, clearPending } from "./prompts.js";
 /** Admin-only driver management. Mounted behind the admin gate. */
 export function ownerHandlers(db: Db, log: Logger, zone: string) {
   const c = new Composer<BotContext>();
-  const actor = (ctx: BotContext) => ctx.driver!.id;
+  const actor = (ctx: BotContext) => me(ctx).id;
 
   /** Two messages: a note for the owner, then one to forward to the driver. */
   async function sendInvite(ctx: BotContext, driver: Driver, code: string, intro: string) {
@@ -46,10 +49,9 @@ export function ownerHandlers(db: Db, log: Logger, zone: string) {
       "Driver's name",
     );
 
-  c.callbackQuery("da", async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery("da", tap(async (ctx) => {
     await askName(ctx);
-  });
+  }));
 
   // /adddriver still works on its own or with the name after it.
   c.command("adddriver", async (ctx) => {
@@ -69,7 +71,7 @@ export function ownerHandlers(db: Db, log: Logger, zone: string) {
         ex.active
           ? `There's already a driver called ${ex.name}. If they need a new link, tap below.`
           : `${ex.name} was removed earlier. Tap below to bring them back.`,
-        { reply_markup: new InlineKeyboard().text(`🔗 New link for ${ex.name}`, `rl:${ex.id}`) },
+        { reply_markup: new InlineKeyboard().text(`🔗 New link for ${ex.name}`, cb.newLink(ex.id)) },
       );
       return;
     }
@@ -87,26 +89,23 @@ export function ownerHandlers(db: Db, log: Logger, zone: string) {
     });
   };
   c.command("relink", pickForLink);
-  c.callbackQuery("dl", async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery("dl", tap(async (ctx) => {
     await pickForLink(ctx);
-  });
+  }));
 
-  c.callbackQuery(/^rl:(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery(/^rl:(\d+)$/, tap(async (ctx) => {
     const d = await getDriver(db, Number(ctx.match[1]));
     if (!d || d.isAdmin) return ctx.editMessageText("That driver no longer exists.");
     if (!d.tgUserId) return issue(ctx, d.id); // nothing to disconnect, no need to ask
     await ctx.editMessageText(
       `New link for ${d.name}?\n\nTheir current phone is disconnected right away, until they tap the new link.`,
-      { reply_markup: confirmKeyboard("🔗 Yes, new link", `ry:${d.id}`) },
+      { reply_markup: yesCancelKeyboard("🔗 Yes, new link", `ry:${d.id}`) },
     );
-  });
+  }));
 
-  c.callbackQuery(/^ry:(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery(/^ry:(\d+)$/, tap(async (ctx) => {
     await issue(ctx, Number(ctx.match[1]));
-  });
+  }));
 
   async function issue(ctx: BotContext, driverId: number) {
     const res = await reissueInvite(db, driverId, actor(ctx));
@@ -125,42 +124,43 @@ export function ownerHandlers(db: Db, log: Logger, zone: string) {
     await ctx.reply("🗑 Which driver do you want to remove?", { reply_markup: driverPickerKeyboard(list, "rd") });
   };
   c.command("removedriver", pickForRemove);
-  c.callbackQuery("dr", async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery("dr", tap(async (ctx) => {
     await pickForRemove(ctx);
-  });
+  }));
 
-  c.callbackQuery(/^rd:(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery(/^rd:(\d+)$/, tap(async (ctx) => {
     const d = await getDriver(db, Number(ctx.match[1]));
     if (!d || !d.active) return ctx.editMessageText("That driver is already removed.");
     await ctx.editMessageText(
       `Remove ${d.name}?\n\nThey'll stop getting shifts and messages, and their link stops working. Any shifts they still have coming up become open. Their history is kept, and you can bring them back later from 👥 Drivers.`,
-      { reply_markup: confirmKeyboard("🗑 Yes, remove", `rc:${d.id}`) },
+      { reply_markup: yesCancelKeyboard("🗑 Yes, remove", `rc:${d.id}`) },
     );
-  });
+  }));
 
-  c.callbackQuery(/^rc:(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery(/^rc:(\d+)$/, tap(async (ctx) => {
     const res = await removeDriver(db, Number(ctx.match[1]), actor(ctx));
     if (!res) return ctx.editMessageText("That driver is already removed.");
     log.info({ driverId: res.driver.id }, "driver removed");
     const freed = res.freed ? ` ${res.freed} upcoming shift(s) are open now: see 🆓 Open shifts.` : "";
     await ctx.editMessageText(`🗑 Removed ${res.before.name}.${freed}`, {
-      reply_markup: new InlineKeyboard().text("« All drivers", "dv"),
+      reply_markup: new InlineKeyboard().text("« All drivers", cb.allDrivers),
     });
-  });
+  }));
 
-  c.callbackQuery("x", async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery("x", tap(async (ctx) => {
     await ctx.editMessageText("OK, nothing changed.");
-  });
+  }));
 
   return { composer: c, addWithName };
 }
 
-/** Telegram's "/" menu for the owner. The bottom menu is the main way in. */
-export const OWNER_COMMANDS = [
-  { command: "start", description: "Show the menu" },
-  { command: "help", description: "How this works" },
-];
+/** Answers to a question the bot asked ("what's the driver's name?"). Mount behind the admin gate. */
+export function pendingAnswers(addWithName: (ctx: BotContext, raw: string) => Promise<unknown>) {
+  const c = new Composer<BotContext>();
+  c.on("message:text", async (ctx, next) => {
+    const q = waitingFor(ctx.from.id);
+    if (q?.kind === "add_driver_name") return addWithName(ctx, ctx.msg.text);
+    await next();
+  });
+  return c;
+}

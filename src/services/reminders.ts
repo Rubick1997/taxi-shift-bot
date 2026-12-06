@@ -1,26 +1,24 @@
 import { DateTime } from "luxon";
-import { InlineKeyboard } from "grammy";
 import { and, eq, gt, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { drivers, notifications, shifts, settings } from "../db/schema.js";
-import { getShift } from "../domain/confirm.js";
+import { getShift, type ShiftDetail } from "../domain/confirm.js";
 import type { Logger } from "../logger.js";
-import { reminderText, repingText, shiftShort } from "../bot/format.js";
+import { reminderText, repingText } from "../bot/format/messages.js";
+import { shiftShort } from "../bot/format/shift.js";
+import { shiftConfirmKeyboard } from "../bot/ui/keyboards.js";
 import { BROADCAST_GAP_MS, type Notifier } from "../bot/notify.js";
+import { HOUR_MS, MINUTE_MS, sleep } from "../util.js";
 
 /** Local time of the re-ping on the day before, if still unconfirmed. */
 export const REPING_LOCAL = { hour: 21, minute: 0 };
 /** Alert the owner this long before an unconfirmed shift starts. */
-export const OWNER_ALERT_LEAD_MS = 2 * 3600_000;
+export const OWNER_ALERT_LEAD_MS = 2 * HOUR_MS;
 /** Don't re-ping sooner than this after the first reminder (e.g. catching up). */
-const MIN_REPING_GAP_MS = 30 * 60_000;
+const MIN_REPING_GAP_MS = 30 * MINUTE_MS;
 
 type Kind = "reminder" | "reping" | "owner_unconfirmed";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-export const confirmKeyboard = (shiftId: number) =>
-  new InlineKeyboard().text("✅ Confirm", `c:${shiftId}`).text("🚫 Can't make it", `x:${shiftId}`);
 
 export type Reminders = ReturnType<typeof createReminders>;
 
@@ -66,8 +64,8 @@ export function createReminders(deps: { db: Db; notify: Notifier; zone: string; 
   async function run(now: Date): Promise<string[]> {
     const ran: string[] = [];
     // Unconfirmed, assigned, published shifts starting in the next ~2 days.
-    const horizon = new Date(now.getTime() + 48 * 3600_000);
-    const due = await db
+    const horizon = new Date(now.getTime() + 48 * HOUR_MS);
+    const rows = await db
       .select({ id: shifts.id, driverId: shifts.driverId, date: shifts.date, startsAt: shifts.startsAt })
       .from(shifts)
       .where(
@@ -79,10 +77,12 @@ export function createReminders(deps: { db: Db; notify: Notifier; zone: string; 
           lte(shifts.startsAt, horizon),
         ),
       );
+    // The query already filters on driver_id IS NOT NULL; narrow the type to match.
+    const due = rows.flatMap(({ driverId, ...s }) => (driverId === null ? [] : [{ ...s, driverId }]));
     if (!due.length) return ran;
 
     const at = await reminderTime();
-    const team = await db.select().from(drivers).where(inArray(drivers.id, [...new Set(due.map((s) => s.driverId!))]));
+    const team = await db.select().from(drivers).where(inArray(drivers.id, [...new Set(due.map((s) => s.driverId))]));
     const byId = new Map(team.map((d) => [d.id, d]));
     const sent = await db
       .select()
@@ -92,7 +92,7 @@ export function createReminders(deps: { db: Db; notify: Notifier; zone: string; 
       sent.find((n) => n.shiftId === shiftId && n.driverId === driverId && n.kind === kind)?.sentAt;
 
     for (const s of due) {
-      const driver = byId.get(s.driverId!);
+      const driver = byId.get(s.driverId);
       if (!driver) continue;
       const dayBefore = DateTime.fromISO(s.date, { zone }).minus({ days: 1 });
       const reminderAt = dayBefore.set({ ...at, second: 0, millisecond: 0 }).toJSDate();
@@ -100,12 +100,14 @@ export function createReminders(deps: { db: Db; notify: Notifier; zone: string; 
       const ownerAt = new Date(s.startsAt.getTime() - OWNER_ALERT_LEAD_MS);
       const detail = async () => (await getShift(db, s.id))!;
 
-      if (now >= reminderAt && !sentAt(s.id, driver.id, "reminder")) {
-        const ok = await sendOnce(now, s.id, driver.id, "reminder", async () => {
-          const msg = await notify.dm(driver, reminderText(await detail(), now, zone), { reply_markup: confirmKeyboard(s.id) });
+      const dmWithButtons = (kind: "reminder" | "reping", text: (d: ShiftDetail) => string) =>
+        sendOnce(now, s.id, driver.id, kind, async () => {
+          const msg = await notify.dm(driver, text(await detail()), { reply_markup: shiftConfirmKeyboard(s.id) });
           return msg?.message_id;
         });
-        if (ok) ran.push("reminder");
+
+      if (now >= reminderAt && !sentAt(s.id, driver.id, "reminder")) {
+        if (await dmWithButtons("reminder", (d) => reminderText(d, now, zone))) ran.push("reminder");
         await sleep(BROADCAST_GAP_MS);
         continue; // re-ping at the earliest on a later tick
       }
@@ -117,11 +119,7 @@ export function createReminders(deps: { db: Db; notify: Notifier; zone: string; 
         now.getTime() - first.getTime() >= MIN_REPING_GAP_MS &&
         !sentAt(s.id, driver.id, "reping")
       ) {
-        const ok = await sendOnce(now, s.id, driver.id, "reping", async () => {
-          const msg = await notify.dm(driver, repingText(await detail(), now, zone), { reply_markup: confirmKeyboard(s.id) });
-          return msg?.message_id;
-        });
-        if (ok) ran.push("reping");
+        if (await dmWithButtons("reping", (d) => repingText(d, now, zone))) ran.push("reping");
         await sleep(BROADCAST_GAP_MS);
       }
 

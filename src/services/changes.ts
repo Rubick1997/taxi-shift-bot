@@ -1,6 +1,6 @@
 import type { Driver } from "../db/schema.js";
 import type { ShiftDetail } from "../domain/confirm.js";
-import { shiftFull } from "../bot/format.js";
+import { shiftFull } from "../bot/format/shift.js";
 import type { Notifier } from "../bot/notify.js";
 import type { Offers } from "./offers.js";
 import type { PointChange } from "../domain/points.js";

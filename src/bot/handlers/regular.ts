@@ -1,7 +1,6 @@
 import { Composer, InlineKeyboard } from "grammy";
-import { DateTime } from "luxon";
-import type { Db } from "../db/client.js";
-import { getDriver, listDrivers } from "../domain/drivers.js";
+import type { Db } from "../../db/client.js";
+import { getDriver, listDrivers } from "../../domain/drivers.js";
 import {
   DAY_ABBR,
   DAY_SHORT,
@@ -20,13 +19,16 @@ import {
   regularFor,
   saveRegular,
   takenBy,
-  type PatternEntry,
-} from "../domain/regular.js";
-import { nextWeekStart, stateOf, weekShifts } from "../domain/schedule.js";
-import type { ShiftType } from "../domain/time.js";
-import type { Logger } from "../logger.js";
-import type { BotContext } from "./context.js";
-import { SHIFT_EMOJI, SHIFT_NAME, dayLabel, shiftHours } from "./format.js";
+} from "../../domain/regular.js";
+import { stateOf, weekShifts } from "../../domain/schedule.js";
+import type { ShiftType } from "../../domain/time.js";
+import type { Logger } from "../../logger.js";
+import { cb, regularCallbacks, type Origin } from "../callbacks.js";
+import { me, type BotContext } from "../context.js";
+import { clock, plusWeeks } from "../dates.js";
+import { SHIFT_EMOJI, SHIFT_NAME, dayLabel, shiftHours } from "../format/shift.js";
+import { allDriversKeyboard } from "../ui/keyboards.js";
+import { editView, replyView, tap } from "../ui/view.js";
 
 // Regular shifts callback data (≤ 64 bytes; longest is about 20):
 //   rg0                    overview (new message)   rg   overview (same message)
@@ -36,40 +38,14 @@ import { SHIFT_EMOJI, SHIFT_NAME, dayLabel, shiftHours } from "./format.js";
 //   rgs:<d>:<t>:<m>:<o>    save                     rgf:<d>:<t>:<m>:<o>  save despite rule warnings
 // Rebuilding next week after a change reuses gr:<week> from schedule.ts.
 
-const TYPE_CODE: Record<ShiftType, string> = { morning: "m", midday: "d", evening: "e" };
 const CODE_TYPE: Record<string, ShiftType> = { m: "morning", d: "midday", e: "evening" };
-type Origin = "p" | "o";
-
-export const regularCallbacks = {
-  driver: (d: number, o: Origin) => `rgd:${d}:${o}`,
-  toggler: (d: number, t: ShiftType, mask: number, o: Origin) => `rgt:${d}:${TYPE_CODE[t]}:${mask}:${o}`,
-  locked: (d: number, t: ShiftType, day: number) => `rgl:${d}:${TYPE_CODE[t]}:${day}`,
-  save: (d: number, t: ShiftType, mask: number, o: Origin) => `rgs:${d}:${TYPE_CODE[t]}:${mask}:${o}`,
-  force: (d: number, t: ShiftType, mask: number, o: Origin) => `rgf:${d}:${TYPE_CODE[t]}:${mask}:${o}`,
-};
-
-/** "🌅 Mon–Fri · 🌙 Sat, Sun", or "" if none. */
-export function patternSummary(pattern: PatternEntry[]): string {
-  return SHIFT_TYPES.map((t) => {
-    const days = pattern.filter((p) => p.shiftType === t).map((p) => p.weekday);
-    return days.length ? `${SHIFT_EMOJI[t]} ${describeDays(days)}` : null;
-  })
-    .filter(Boolean)
-    .join(" · ");
-}
-
-/** Driver page line: "📌 Regular: 🌅 Mon–Fri" or "📌 No regular shifts". */
-export const regularLine = (pattern: PatternEntry[]) =>
-  pattern.length ? `📌 Regular: ${patternSummary(pattern)}` : "📌 No regular shifts";
-
 const joinNames = (names: string[]) =>
   names.length <= 1 ? (names[0] ?? "nobody") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
 /** Owner: each driver's repeating weekly shifts. Behind the admin gate. */
 export function regularHandlers(db: Db, log: Logger, zone: string) {
   const c = new Composer<BotContext>();
-  const nextWeek = () => nextWeekStart(new Date(), zone);
-  const plusWeeks = (week: string, n: number) => DateTime.fromISO(week).plus({ weeks: n }).toISODate()!;
+  const { nextWeek } = clock(zone);
 
   // ------------------------------------------------------------ overview
 
@@ -107,29 +83,27 @@ export function regularHandlers(db: Db, log: Logger, zone: string) {
   const showOverview = async (ctx: BotContext) => {
     const v = await overview();
     if (v.empty) return void (await ctx.reply("No drivers yet. Open 👥 Drivers and tap ➕ Add a driver."));
-    await ctx.reply(v.text, { reply_markup: v.kb });
+    await replyView(ctx, v);
   };
   c.command("regular", showOverview);
-  c.callbackQuery("rg0", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    await showOverview(ctx);
-  });
-  c.callbackQuery("rg", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const v = await overview();
-    await ctx.editMessageText(v.text, { reply_markup: v.kb });
-  });
+  c.callbackQuery(cb.regularOverview, tap(showOverview));
+  c.callbackQuery(
+    "rg",
+    tap(async (ctx) => {
+      await editView(ctx, await overview());
+    }),
+  );
 
   // ------------------------------------------------------------ one driver
 
-  const backTo = (d: number, o: Origin) => (o === "p" ? `dp:${d}` : "rg");
+  const backTo = (d: number, o: Origin) => (o === "p" ? cb.driverPage(d) : "rg");
 
   /** What saving means for next week, plus a rebuild button when it's a draft. */
   async function nextWeekNote(kb: InlineKeyboard) {
     const week = nextWeek();
     const state = stateOf(await weekShifts(db, week, zone));
     if (state === "draft") {
-      kb.text("🔄 Rebuild next week now", `gr:${week}`).row();
+      kb.text("🔄 Rebuild next week now", cb.rebuild(week)).row();
       return `📝 Next week (${dayLabel(week)}) is already built as a draft. Tap 🔄 to rebuild it with these regular shifts.`;
     }
     if (state === "published") {
@@ -167,14 +141,16 @@ export function regularHandlers(db: Db, log: Logger, zone: string) {
   }
 
   const removed = (ctx: BotContext) =>
-    ctx.editMessageText("That driver has been removed.", { reply_markup: new InlineKeyboard().text("« All drivers", "dv") });
+    ctx.editMessageText("That driver has been removed.", { reply_markup: allDriversKeyboard() });
 
-  c.callbackQuery(/^rgd:(\d+):([po])$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const v = await driverView(Number(ctx.match[1]), ctx.match[2] as Origin);
-    if (!v) return removed(ctx);
-    await ctx.editMessageText(v.text, { reply_markup: v.kb });
-  });
+  c.callbackQuery(
+    /^rgd:(\d+):([po])$/,
+    tap(async (ctx) => {
+      const v = await driverView(Number(ctx.match[1]), ctx.match[2] as Origin);
+      if (!v) return removed(ctx);
+      await editView(ctx, v);
+    }),
+  );
 
   // ------------------------------------------------------------ day toggler
 
@@ -218,7 +194,7 @@ export function regularHandlers(db: Db, log: Logger, zone: string) {
   async function showToggler(ctx: BotContext, driverId: number, type: ShiftType, mask: number, o: Origin) {
     const v = await togglerView(driverId, type, mask, o);
     if (!v) return removed(ctx);
-    await ctx.editMessageText(v.text, { reply_markup: v.kb });
+    await editView(ctx, v);
   }
 
   /** Parse "<d>:<t>:<mask>:<o>" from a regex match; undefined if anything is off. */
@@ -230,12 +206,14 @@ export function regularHandlers(db: Db, log: Logger, zone: string) {
     return { driverId: Number(m[1]), type, mask, o: m[4] as Origin };
   };
 
-  c.callbackQuery(/^rgt:(\d+):([mde]):(\d+):([po])$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const p = parseToggle(ctx.match);
-    if (!p) return;
-    await showToggler(ctx, p.driverId, p.type, p.mask, p.o);
-  });
+  c.callbackQuery(
+    /^rgt:(\d+):([mde]):(\d+):([po])$/,
+    tap(async (ctx) => {
+      const p = parseToggle(ctx.match);
+      if (!p) return;
+      await showToggler(ctx, p.driverId, p.type, p.mask, p.o);
+    }),
+  );
 
   c.callbackQuery(/^rgl:(\d+):([mde]):([1-7])$/, async (ctx) => {
     const type = CODE_TYPE[ctx.match[2]!]!;
@@ -250,7 +228,7 @@ export function regularHandlers(db: Db, log: Logger, zone: string) {
   async function save(ctx: BotContext, m: RegExpMatchArray | string, force: boolean) {
     const p = parseToggle(m);
     if (!p) return ctx.answerCallbackQuery();
-    const res = await saveRegular(db, p.driverId, p.type, p.mask, ctx.driver!.id, force);
+    const res = await saveRegular(db, p.driverId, p.type, p.mask, me(ctx).id, force);
     switch (res.kind) {
       case "gone":
         await ctx.answerCallbackQuery();
@@ -278,7 +256,7 @@ export function regularHandlers(db: Db, log: Logger, zone: string) {
         if (res.changed) log.info({ driverId: p.driverId, type: p.type, mask: p.mask, force }, "regular shifts saved");
         const v = await driverView(p.driverId, p.o, res.changed ? "✅ Saved." : "✅ Saved (no change).");
         if (!v) return removed(ctx);
-        return ctx.editMessageText(v.text, { reply_markup: v.kb });
+        return editView(ctx, v);
       }
     }
   }

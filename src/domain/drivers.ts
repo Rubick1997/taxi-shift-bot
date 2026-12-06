@@ -4,9 +4,10 @@ import type { Db } from "../db/client.js";
 import { drivers, events, shifts, type Driver } from "../db/schema.js";
 import { undoCover } from "./points.js";
 import { clearRegular } from "./regular.js";
+import { DAY_MS } from "../util.js";
 
 /** Invite links stop working after this long; the owner can issue a new one. */
-export const INVITE_TTL_MS = 7 * 24 * 3600_000;
+export const INVITE_TTL_MS = 7 * DAY_MS;
 export const NAME_MAX = 40;
 
 /** 128 random bits, base64url: valid as a Telegram start payload (≤ 64 chars, [A-Za-z0-9_-]). */

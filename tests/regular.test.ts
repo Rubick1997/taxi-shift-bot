@@ -15,9 +15,10 @@ import {
   problemText,
   type PatternEntry,
 } from "../src/domain/regular.js";
-import { regularCallbacks, regularLine } from "../src/bot/regular.js";
-import { markPaidKeyboard } from "../src/services/points.js";
-import { eventSentence } from "../src/bot/history-format.js";
+import { regularCallbacks } from "../src/bot/callbacks.js";
+import { regularLine } from "../src/bot/format/driver.js";
+import { markPaidKeyboard } from "../src/bot/ui/keyboards.js";
+import { eventSentence } from "../src/bot/format/history.js";
 import type { EventRow } from "../src/domain/history.js";
 import type { ShiftType } from "../src/domain/time.js";
 import { weekDates } from "../src/domain/time.js";

@@ -1,17 +1,19 @@
 import { Composer, InlineKeyboard } from "grammy";
 import { DateTime } from "luxon";
-import { and, asc, eq, gt, inArray } from "drizzle-orm";
-import type { Db } from "../db/client.js";
-import { shifts } from "../db/schema.js";
-import { getShift } from "../domain/confirm.js";
-import { shiftsOn } from "../domain/schedule.js";
-import type { Logger } from "../logger.js";
-import type { Services } from "../services/index.js";
-import { OWNER_ALERT_LEAD_MS, REPING_LOCAL } from "../services/reminders.js";
-import { UNFILLED_ALERT_LEAD_MS } from "../services/offers.js";
-import type { BotContext } from "./context.js";
-import { shiftShort, whoText } from "./format.js";
-import { MENU, OWNER_HELP } from "./menu.js";
+import type { Db } from "../../db/client.js";
+import { getShift } from "../../domain/confirm.js";
+import { shiftsOn } from "../../domain/schedule.js";
+import { testableShiftIds } from "../../domain/shift-queries.js";
+import type { Logger } from "../../logger.js";
+import type { Services } from "../../services/index.js";
+import { OWNER_ALERT_LEAD_MS, REPING_LOCAL } from "../../services/reminders.js";
+import { UNFILLED_ALERT_LEAD_MS } from "../../services/offers.js";
+import { clock, plusDays } from "../dates.js";
+import type { BotContext } from "../context.js";
+import { whoText } from "../format/schedule.js";
+import { shiftShort } from "../format/shift.js";
+import { MENU, OWNER_HELP } from "../ui/menu.js";
+import { tap } from "../ui/view.js";
 
 // Callback data: mo:help · mo:test · sim:<shift> · sim:<r|p|a|u>:<shift> · pt (points, in points.ts)
 
@@ -22,10 +24,10 @@ export function opsHandlers(db: Db, services: Services, log: Logger, zone: strin
   // ------------------------------------------------------------ today & tomorrow
 
   const who = async (ctx: BotContext) => {
-    const today = DateTime.now().setZone(zone);
+    const today = clock(zone).today();
     const days = [
-      { label: "Today", date: today.toISODate()! },
-      { label: "Tomorrow", date: today.plus({ days: 1 }).toISODate()! },
+      { label: "Today", date: today },
+      { label: "Tomorrow", date: plusDays(today, 1) },
     ];
     const rows = await shiftsOn(db, days.map((d) => d.date));
     await ctx.reply(`👀 Who's driving\n\n${whoText(days.map((d) => ({ ...d, rows: rows.filter((r) => r.date === d.date) })))}`);
@@ -47,10 +49,7 @@ export function opsHandlers(db: Db, services: Services, log: Logger, zone: strin
   };
   c.hears(MENU.more, more);
 
-  c.callbackQuery("mo:help", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    await ctx.reply(OWNER_HELP);
-  });
+  c.callbackQuery("mo:help", tap((ctx) => ctx.reply(OWNER_HELP)));
 
   // ------------------------------------------------------------ testing aid
 
@@ -58,12 +57,7 @@ export function opsHandlers(db: Db, services: Services, log: Logger, zone: strin
   // they'd normally go out, so you can see them without waiting.
   if (allowSimulate) {
     const testMenu = async (ctx: BotContext, edit: boolean) => {
-      const upcoming = await db
-        .select({ id: shifts.id })
-        .from(shifts)
-        .where(and(inArray(shifts.status, ["published", "open"]), gt(shifts.startsAt, new Date())))
-        .orderBy(asc(shifts.startsAt))
-        .limit(60);
+      const upcoming = await testableShiftIds(db);
       const kb = new InlineKeyboard();
       let n = 0;
       for (const { id } of upcoming) {
@@ -80,13 +74,9 @@ export function opsHandlers(db: Db, services: Services, log: Logger, zone: strin
     };
 
     c.command("simulate", (ctx) => testMenu(ctx, false));
-    c.callbackQuery("mo:test", async (ctx) => {
-      await ctx.answerCallbackQuery();
-      await testMenu(ctx, false);
-    });
+    c.callbackQuery("mo:test", tap((ctx) => testMenu(ctx, false)));
 
-    c.callbackQuery(/^sim:(\d+)$/, async (ctx) => {
-      await ctx.answerCallbackQuery();
+    c.callbackQuery(/^sim:(\d+)$/, tap(async (ctx) => {
       const s = await getShift(db, Number(ctx.match[1]));
       if (!s) return ctx.editMessageText("That shift no longer exists.");
       const kb = new InlineKeyboard();
@@ -101,12 +91,9 @@ export function opsHandlers(db: Db, services: Services, log: Logger, zone: strin
       await ctx.editMessageText(`🧪 ${shiftShort(s)}${s.driverName ? ` · ${s.driverName}` : " · open"}\n\nWhat should I send now?`, {
         reply_markup: kb,
       });
-    });
+    }));
 
-    c.callbackQuery("sim:back", async (ctx) => {
-      await ctx.answerCallbackQuery();
-      await testMenu(ctx, true);
-    });
+    c.callbackQuery("sim:back", tap((ctx) => testMenu(ctx, true)));
 
     c.callbackQuery(/^sim:([rpau]):(\d+)$/, async (ctx) => {
       const s = await getShift(db, Number(ctx.match[2]));

@@ -1,8 +1,8 @@
 import { DateTime } from "luxon";
 import type { Db } from "../db/client.js";
 import { allEvents, allShifts, driverNames } from "../domain/history.js";
-import { eventSentence } from "../bot/history-format.js";
-import { SHIFT_NAME } from "../bot/format.js";
+import { eventSentence } from "../bot/format/history.js";
+import { SHIFT_NAME } from "../bot/format/shift.js";
 
 /** RFC 4180 CSV. A BOM up front so Excel opens accented names correctly. */
 export function toCsv(header: string[], rows: (string | number | null | undefined)[][]): string {

@@ -50,12 +50,20 @@ async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
   log.info({ signal }, "shutting down");
-  await ticker.stop();
-  // Stop long polling first so the next instance doesn't get a 409.
-  await bot.stop();
-  await pool.end();
-  process.exit(0);
+  let code = 0;
+  try {
+    await ticker.stop();
+    // Stop long polling first so the next instance doesn't get a 409.
+    await bot.stop();
+    await pool.end();
+  } catch (err) {
+    log.error({ err }, "error during shutdown");
+    code = 1;
+  }
+  process.exit(code);
 }
+// A stray rejection must not silently kill (or wedge) the single poller.
+process.on("unhandledRejection", (err) => log.error({ err }, "unhandled rejection"));
 process.once("SIGTERM", () => void shutdown("SIGTERM"));
 process.once("SIGINT", () => void shutdown("SIGINT"));
 

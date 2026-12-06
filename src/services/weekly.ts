@@ -1,17 +1,13 @@
 import { DateTime } from "luxon";
-import { InlineKeyboard } from "grammy";
 import { and, eq, isNotNull } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { drivers } from "../db/schema.js";
 import { claimOnce, driverShifts, publishWeek, releaseOnce, stateOf, weekShifts } from "../domain/schedule.js";
 import type { Logger } from "../logger.js";
-import { driverWeek, weekGrid } from "../bot/format.js";
+import { driverWeek, weekGrid } from "../bot/format/schedule.js";
+import { publishKeyboard } from "../bot/ui/keyboards.js";
 import { BROADCAST_GAP_MS, type Notifier } from "../bot/notify.js";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-export const publishKeyboard = (weekStart: string) =>
-  new InlineKeyboard().text("✅ Publish", `p:${weekStart}`).text("✏️ Edit", `ed:${weekStart}`);
+import { sleep } from "../util.js";
 
 export type Weekly = ReturnType<typeof createWeekly>;
 

@@ -1,4 +1,5 @@
 import type { BotContext } from "./context.js";
+import { MINUTE_MS } from "../util.js";
 
 /**
  * "Ask, then wait for the answer" without the user typing a command and
@@ -7,7 +8,7 @@ import type { BotContext } from "./context.js";
  */
 export type Pending = { kind: "add_driver_name" };
 
-const TTL_MS = 10 * 60_000;
+const TTL_MS = 10 * MINUTE_MS;
 const pending = new Map<number, Pending & { expires: number }>();
 
 export async function ask(ctx: BotContext, question: Pending, text: string, placeholder?: string) {

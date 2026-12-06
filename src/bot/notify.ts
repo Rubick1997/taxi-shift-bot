@@ -4,10 +4,10 @@ import type { Db } from "../db/client.js";
 import { drivers, type Driver } from "../db/schema.js";
 import { reachableAdmins } from "../domain/drivers.js";
 import type { Logger } from "../logger.js";
+import { sleep } from "../util.js";
 
 type SendOpts = Parameters<Api["sendMessage"]>[2];
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Gap between messages in a broadcast, to stay well under Telegram limits. */
 export const BROADCAST_GAP_MS = 50;
 

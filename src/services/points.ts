@@ -1,18 +1,12 @@
-import { InlineKeyboard } from "grammy";
 import type { Db } from "../db/client.js";
 import { getShift } from "../domain/confirm.js";
 import { getDriver } from "../domain/drivers.js";
 import { PAYOUT_DOLLARS, POINTS_PER_PAYOUT, dollarsFor, reachedPayout, type PointChange } from "../domain/points.js";
 import type { Logger } from "../logger.js";
-import { shiftShort } from "../bot/format.js";
+import { PAYOUT_RULE, pointsWord } from "../bot/format/driver.js";
+import { shiftShort } from "../bot/format/shift.js";
+import { markPaidKeyboard } from "../bot/ui/keyboards.js";
 import type { Notifier } from "../bot/notify.js";
-
-export const pointsWord = (n: number) => `${n} point${n === 1 ? "" : "s"}`;
-export const PAYOUT_RULE = `${POINTS_PER_PAYOUT} points = $${PAYOUT_DOLLARS}`;
-
-/** "💵 Mark $50 paid" (callback pq:<driver>:<origin>, origin n = from a notification). */
-export const markPaidKeyboard = (driverId: number, origin: "n" | "p" | "l") =>
-  new InlineKeyboard().text(`💵 Mark $${PAYOUT_DOLLARS} paid`, `pq:${driverId}:${origin}`);
 
 export type PointsService = ReturnType<typeof createPoints>;
 

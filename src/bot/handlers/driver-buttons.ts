@@ -1,16 +1,17 @@
-import { Composer, InlineKeyboard, type Api } from "grammy";
-import type { Db } from "../db/client.js";
-import { cantMakeIt, confirmShift } from "../domain/confirm.js";
-import type { Logger } from "../logger.js";
-import type { Reminders } from "../services/reminders.js";
-import type { Offers } from "../services/offers.js";
-import type { PointsService } from "../services/points.js";
-import { takeOffer } from "../domain/offers.js";
-import { REASON_TEXT_YOU } from "../domain/eligibility.js";
-import { confirmKeyboard } from "../services/reminders.js";
-import type { BotContext } from "./context.js";
-import { shiftFull, shiftShort } from "./format.js";
-import type { Notifier } from "./notify.js";
+import { Composer, type Api } from "grammy";
+import type { Db } from "../../db/client.js";
+import { cantMakeIt, confirmShift } from "../../domain/confirm.js";
+import type { Logger } from "../../logger.js";
+import type { Reminders } from "../../services/reminders.js";
+import type { Offers } from "../../services/offers.js";
+import type { PointsService } from "../../services/points.js";
+import { takeOffer } from "../../domain/offers.js";
+import { REASON_TEXT_YOU } from "../../domain/eligibility.js";
+import { cantMakeConfirmKeyboard, shiftConfirmKeyboard } from "../ui/keyboards.js";
+import { tap } from "../ui/view.js";
+import { me, type BotContext } from "../context.js";
+import { shiftFull, shiftShort } from "../format/shift.js";
+import type { Notifier } from "../notify.js";
 
 // Callback data: c:<shift> confirm · x:<shift> can't make it (ask)
 //                xy:<shift> can't make it (confirmed) · xn:<shift> keep it
@@ -37,14 +38,14 @@ export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, poi
 
   c.callbackQuery(/^c:(\d+)$/, async (ctx) => {
     const shiftId = Number(ctx.match[1]);
-    const res = await confirmShift(db, shiftId, ctx.driver!.id);
+    const res = await confirmShift(db, shiftId, me(ctx).id);
     switch (res.kind) {
       case "confirmed":
       case "already":
         await ctx.answerCallbackQuery({ text: "Confirmed ✅" });
         await settle(ctx, "✅ Confirmed. See you there!");
         await clearOtherButtons(ctx.api, shiftId, ctx.chat!.id, ctx.callbackQuery.message?.message_id);
-        if (res.kind === "confirmed") log.info({ shiftId, driverId: ctx.driver!.id }, "shift confirmed");
+        if (res.kind === "confirmed") log.info({ shiftId, driverId: me(ctx).id }, "shift confirmed");
         return;
       case "over":
         await ctx.answerCallbackQuery({ text: "That shift is over." });
@@ -56,23 +57,27 @@ export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, poi
   });
 
   // Can't make it: ask first, an accidental tap would free the shift.
-  c.callbackQuery(/^x:(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const id = ctx.match[1];
-    await ctx.editMessageReplyMarkup({
-      reply_markup: new InlineKeyboard().text("🚫 Yes, I can't make it", `xy:${id}`).row().text("« No, keep it", `xn:${id}`),
-    });
-  });
+  c.callbackQuery(
+    /^x:(\d+)$/,
+    tap(async (ctx) => {
+      const id = ctx.match[1];
+      await ctx.editMessageReplyMarkup({
+        reply_markup: cantMakeConfirmKeyboard(Number(id), `xn:${id}`),
+      });
+    }),
+  );
 
-  c.callbackQuery(/^xn:(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    await ctx.editMessageReplyMarkup({ reply_markup: confirmKeyboard(Number(ctx.match[1])) });
-  });
+  c.callbackQuery(
+    /^xn:(\d+)$/,
+    tap(async (ctx) => {
+      await ctx.editMessageReplyMarkup({ reply_markup: shiftConfirmKeyboard(Number(ctx.match[1])) });
+    }),
+  );
 
   c.callbackQuery(/^xy:(\d+)$/, async (ctx) => {
     const shiftId = Number(ctx.match[1]);
-    const me = ctx.driver!;
-    const res = await cantMakeIt(db, shiftId, me.id);
+    const driver = me(ctx);
+    const res = await cantMakeIt(db, shiftId, driver.id);
     if (res.kind === "started") {
       await ctx.answerCallbackQuery({ text: "Your shift has already started. Please call the owner.", show_alert: true });
       return ctx.editMessageReplyMarkup();
@@ -84,7 +89,7 @@ export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, poi
     await ctx.answerCallbackQuery({ text: "OK, the owner has been told." });
     await settle(ctx, `🚫 You're off ${shiftShort(res.shift)}. The owner has been told.`);
     await clearOtherButtons(ctx.api, shiftId, ctx.chat!.id, ctx.callbackQuery.message?.message_id);
-    log.info({ shiftId, driverId: me.id }, "can't make it");
+    log.info({ shiftId, driverId: driver.id }, "can't make it");
     await points.announce(res.points);
     // Offer it to everyone who can take it, then tell the owner what happened.
     const offer = await offers.broadcast(shiftId, null);
@@ -92,20 +97,20 @@ export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, poi
       offer.kind === "not_open"
         ? "The shift is now open."
         : offers.broadcastSummary(offer.shift, offer.sent, offer.eligible.length);
-    await notify.toAdmins(`🚫 ${me.name} can't make ${shiftShort(res.shift)}.\n\n${summary}`);
+    await notify.toAdmins(`🚫 ${driver.name} can't make ${shiftShort(res.shift)}.\n\n${summary}`);
   });
 
   // 🙋 Take shift: first tap wins.
   c.callbackQuery(/^t:(\d+)$/, async (ctx) => {
-    const me = ctx.driver!;
-    const res = await takeOffer(db, Number(ctx.match[1]), me.id);
+    const driver = me(ctx);
+    const res = await takeOffer(db, Number(ctx.match[1]), driver.id);
     switch (res.kind) {
       case "taken":
         await ctx.answerCallbackQuery({ text: "It's yours! ✅" });
         await ctx.editMessageText(`✅ It's yours: ${shiftFull(res.shift)}\n\nYou're confirmed for it.`);
-        await offers.closeMessages(res.shift, me, ctx.callbackQuery.message?.message_id);
-        await notify.toAdmins(`🙋 ${me.name} took ${shiftShort(res.shift)}. It's covered and confirmed.`);
-        log.info({ shiftId: res.shift.id, driverId: me.id }, "offer taken");
+        await offers.closeMessages(res.shift, driver, ctx.callbackQuery.message?.message_id);
+        await notify.toAdmins(`🙋 ${driver.name} took ${shiftShort(res.shift)}. It's covered and confirmed.`);
+        log.info({ shiftId: res.shift.id, driverId: driver.id }, "offer taken");
         await points.announce(res.points);
         return;
       case "already_filled": {

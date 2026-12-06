@@ -1,14 +1,21 @@
 import { Composer, InputFile } from "grammy";
-import type { Db } from "../db/client.js";
-import { getDriver, listDrivers } from "../domain/drivers.js";
-import { driverHistory, driverNames } from "../domain/history.js";
-import { buildExport } from "../services/export.js";
-import type { Logger } from "../logger.js";
-import type { BotContext } from "./context.js";
-import { historyText } from "./history-format.js";
-import { driverPickerKeyboard } from "./keyboards.js";
+import type { Db } from "../../db/client.js";
+import type { Driver } from "../../db/schema.js";
+import { getDriver, listDrivers } from "../../domain/drivers.js";
+import { driverHistory, driverNames } from "../../domain/history.js";
+import { buildExport } from "../../services/export.js";
+import type { Logger } from "../../logger.js";
+import type { BotContext } from "../context.js";
+import { historyText } from "../format/history.js";
+import { driverPickerKeyboard } from "../ui/keyboards.js";
 
 // Callback data: dh  pick a driver for history · hd:<d>  show history · ex  download data
+
+/** A driver's last 30 days as message text, cut to fit one Telegram message. */
+export async function historyMessage(db: Db, driver: Pick<Driver, "id" | "name">, zone: string): Promise<string> {
+  const h = await driverHistory(db, driver.id, zone);
+  return historyText(driver.name, h.shifts, h.events, await driverNames(db), zone).slice(0, 4000);
+}
 
 /** Owner: history and data download. Mounted behind the admin gate. */
 export function historyHandlers(db: Db, log: Logger, zone: string) {
@@ -43,8 +50,7 @@ export function historyHandlers(db: Db, log: Logger, zone: string) {
   async function show(ctx: BotContext, driverId: number, edit: boolean) {
     const d = await getDriver(db, driverId);
     if (!d) return void (await ctx.reply("That driver no longer exists."));
-    const h = await driverHistory(db, d.id, zone);
-    const text = historyText(d.name, h.shifts, h.events, await driverNames(db), zone).slice(0, 4000);
+    const text = await historyMessage(db, d, zone);
     if (edit) await ctx.editMessageText(text);
     else await ctx.reply(text);
   }

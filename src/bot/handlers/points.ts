@@ -1,11 +1,13 @@
 import { Composer, InlineKeyboard } from "grammy";
-import type { Db } from "../db/client.js";
-import { getDriver } from "../domain/drivers.js";
-import { PAYOUT_DOLLARS, POINTS_PER_PAYOUT, balanceOf, balances, dollarsFor, markPaid } from "../domain/points.js";
-import type { Logger } from "../logger.js";
-import { PAYOUT_RULE, pointsWord } from "../services/points.js";
-import type { Notifier } from "./notify.js";
-import type { BotContext } from "./context.js";
+import type { Db } from "../../db/client.js";
+import { getDriver } from "../../domain/drivers.js";
+import { PAYOUT_DOLLARS, POINTS_PER_PAYOUT, balanceOf, balances, dollarsFor, markPaid } from "../../domain/points.js";
+import type { Logger } from "../../logger.js";
+import { PAYOUT_RULE, pointsWord } from "../format/driver.js";
+import type { Notifier } from "../notify.js";
+import { me, type BotContext } from "../context.js";
+import { cb } from "../callbacks.js";
+import { tap } from "../ui/view.js";
 
 // Points callback data (≤ 64 bytes):
 //   pt              every driver's points (new message)    ptl   same, in place
@@ -30,31 +32,28 @@ export function pointsHandlers(db: Db, notify: Notifier, log: Logger) {
     const kb = new InlineKeyboard();
     const due = list.filter((d) => d.balance >= POINTS_PER_PAYOUT);
     if (due.length) lines.push("", `After you pay someone, tap their 💵 button below.`);
-    for (const d of due) kb.text(`💵 Mark $${PAYOUT_DOLLARS} paid to ${d.name}`, `pq:${d.id}:l`).row();
+    for (const d of due) kb.text(`💵 Mark $${PAYOUT_DOLLARS} paid to ${d.name}`, cb.markPaid(d.id, "l")).row();
     return { text: lines.join("\n"), kb };
   }
 
-  c.callbackQuery("pt", async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery("pt", tap(async (ctx) => {
     const v = await listView();
     await ctx.reply(v.text, { reply_markup: v.kb });
-  });
-  c.callbackQuery("ptl", async (ctx) => {
-    await ctx.answerCallbackQuery();
+  }));
+  c.callbackQuery("ptl", tap(async (ctx) => {
     const v = await listView();
     await ctx.editMessageText(v.text, { reply_markup: v.kb });
-  });
+  }));
 
   const backKb = (driverId: number, o: Origin) =>
     o === "p"
-      ? new InlineKeyboard().text("« Back", `dp:${driverId}`)
+      ? new InlineKeyboard().text("« Back", cb.driverPage(driverId))
       : o === "l"
         ? new InlineKeyboard().text("« All points", "ptl")
         : undefined;
 
   // Ask first: it changes the balance and can't be undone with a button.
-  c.callbackQuery(/^pq:(\d+):([pln])$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
+  c.callbackQuery(/^pq:(\d+):([pln])$/, tap(async (ctx) => {
     const driverId = Number(ctx.match[1]);
     const o = ctx.match[2] as Origin;
     const d = await getDriver(db, driverId);
@@ -71,15 +70,15 @@ export function pointsHandlers(db: Db, notify: Notifier, log: Logger) {
         reply_markup: new InlineKeyboard()
           .text(`💵 Yes, I paid $${PAYOUT_DOLLARS}`, `py:${driverId}:${o}`)
           .row()
-          .text("« No, go back", o === "n" ? "x" : o === "p" ? `dp:${driverId}` : "ptl"),
+          .text("« No, go back", o === "n" ? "x" : o === "p" ? cb.driverPage(driverId) : "ptl"),
       },
     );
-  });
+  }));
 
   c.callbackQuery(/^py:(\d+):([pln])$/, async (ctx) => {
     const driverId = Number(ctx.match[1]);
     const o = ctx.match[2] as Origin;
-    const res = await markPaid(db, driverId, ctx.driver!.id);
+    const res = await markPaid(db, driverId, me(ctx).id);
     if (res.kind === "gone") {
       await ctx.answerCallbackQuery();
       return ctx.editMessageText("That driver no longer exists.");

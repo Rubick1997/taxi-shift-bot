@@ -9,7 +9,7 @@ import { cantMakeIt, confirmShift } from "../src/domain/confirm.js";
 import { assignDriver } from "../src/domain/assign.js";
 import { driverHistory, driverNames } from "../src/domain/history.js";
 import { buildExport, toCsv } from "../src/services/export.js";
-import { historyText } from "../src/bot/history-format.js";
+import { historyText } from "../src/bot/format/history.js";
 import { tick } from "../src/jobs/tick.js";
 import { ask, clearPending, waitingFor } from "../src/bot/prompts.js";
 import type { BotContext } from "../src/bot/context.js";
