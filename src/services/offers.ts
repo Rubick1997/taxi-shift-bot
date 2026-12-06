@@ -5,7 +5,7 @@ import type { ShiftDetail } from "../domain/confirm.js";
 import { createOffer, offerMessagesFor, recordOfferMessage } from "../domain/offers.js";
 import { claimOnce, releaseOnce } from "../domain/schedule.js";
 import { and, eq, gt, inArray, isNull, lte } from "drizzle-orm";
-import { drivers, shifts } from "../db/schema.js";
+import { drivers, events, shifts } from "../db/schema.js";
 import { getShift } from "../domain/confirm.js";
 import type { Logger } from "../logger.js";
 import { offerText, shiftFull, shiftShort } from "../bot/format.js";
@@ -58,15 +58,24 @@ export function createOffers(deps: { db: Db; notify: Notifier; log: Logger }) {
       await notify.edit(m.chatId, m.messageId, text);
     }
 
-    // Edits are silent in Telegram, so also tell everyone else who was
-    // offered the shift, once each, that it's covered and they can relax.
-    const others = [...new Set(msgs.map((m) => m.driverId))].filter((id) => id !== filledBy.id);
-    if (!others.length) return;
-    const team = await db.select().from(drivers).where(inArray(drivers.id, others));
+    // Edits are silent in Telegram, so send a new message too: to the driver
+    // who couldn't make it ("you're covered") and to everyone else who was
+    // offered the shift ("nothing to do"). Once each; never to the taker.
+    const dropped = await db
+      .select({ id: events.actorDriverId })
+      .from(events)
+      .where(and(eq(events.shiftId, shift.id), eq(events.type, "cant_make_it")));
+    const droppedIds = new Set(dropped.map((r) => r.id).filter((id): id is number => id !== null));
+    const ids = [...new Set([...droppedIds, ...msgs.map((m) => m.driverId)])].filter((id) => id !== filledBy.id);
+    if (!ids.length) return;
+    const team = await db.select().from(drivers).where(inArray(drivers.id, ids));
     for (const [i, d] of team.entries()) {
       if (i > 0) await sleep(BROADCAST_GAP_MS);
+      const text = droppedIds.has(d.id)
+        ? `✅ Good news: ${filledBy.name} is covering your ${shiftShort(shift)}. You're all set.`
+        : `✅ Covered: ${shiftShort(shift)} was taken by ${filledBy.name}. Nothing to do.`;
       try {
-        await notify.dm(d, `✅ Covered: ${shiftShort(shift)} was taken by ${filledBy.name}. Nothing to do.`);
+        await notify.dm(d, text);
       } catch (err) {
         log.warn({ err, driverId: d.id, shiftId: shift.id }, "covered notice failed");
       }
