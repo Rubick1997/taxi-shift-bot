@@ -81,7 +81,7 @@ export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, not
       return settle(ctx, "ℹ️ This shift isn't yours anymore.");
     }
     await ctx.answerCallbackQuery({ text: "OK, the owner has been told." });
-    await settle(ctx, "🚫 You're off this shift. The owner has been told.");
+    await settle(ctx, `🚫 You're off ${shiftShort(res.shift)}. The owner has been told.`);
     await clearOtherButtons(ctx.api, shiftId, ctx.chat!.id, ctx.callbackQuery.message?.message_id);
     log.info({ shiftId, driverId: me.id }, "can't make it");
     // Offer it to everyone who can take it, then tell the owner what happened.

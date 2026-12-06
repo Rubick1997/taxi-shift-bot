@@ -41,7 +41,7 @@ export const OWNER_HELP = [
 ].join("\n");
 
 export const DRIVER_HELP = [
-  `${MENU.myShifts}: your shifts this week and next.`,
+  `${MENU.myShifts}: your shifts this week and next. Can't work one? Tap 🚫 under it, any time before it starts.`,
   "",
   "The evening before each shift I'll ask you to confirm. If you can't make it, tap 🚫 and I'll find someone else.",
   "When another driver can't make a shift, I may offer it to you. The first to tap 🙋 gets it.",

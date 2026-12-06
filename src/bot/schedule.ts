@@ -11,12 +11,13 @@ import {
   setRotationLine,
   stateOf,
   weekShifts,
+  type ShiftRow,
 } from "../domain/schedule.js";
 import { weekStartOf } from "../domain/time.js";
 import type { Logger } from "../logger.js";
 import type { Weekly } from "../services/weekly.js";
 import type { BotContext } from "./context.js";
-import { dayLabel, driverWeek } from "./format.js";
+import { SHIFT_NAME, dayLabel, driverWeek } from "./format.js";
 import { MENU } from "./menu.js";
 
 // Callback data (≤ 64 bytes):
@@ -25,6 +26,8 @@ import { MENU } from "./menu.js";
 //   pp:<week>     publish despite gaps      pb:<week>    back to the week
 //   rv0           rotation (new message)    rv           rotation (same message)
 //   ro:<d>        pick a line for driver    rs:<d>:<n|->  set line n (0..8) or none
+// Drivers: mx:<shift> can't make it (ask)  mxn  keep it, back to My shifts
+//          ("Yes" is xy:<shift>, handled in driver.ts)
 
 const isWeek = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
 const plusWeeks = (week: string, n: number) => DateTime.fromISO(week).plus({ weeks: n }).toISODate()!;
@@ -232,24 +235,64 @@ export function scheduleOwnerHandlers(db: Db, weekly: Weekly, log: Logger, zone:
   return c;
 }
 
+/**
+ * One "🚫 Can't make …" button per shift that hasn't started yet. Tapping it
+ * asks first (mx:<shift>); "Yes" is the same xy:<shift> as on reminders.
+ */
+export function cantMakeKeyboard(rows: ShiftRow[], now: Date): InlineKeyboard | undefined {
+  const upcoming = rows.filter((r) => r.startsAt > now);
+  if (!upcoming.length) return undefined;
+  const kb = new InlineKeyboard();
+  for (const r of upcoming) kb.text(`🚫 Can't make ${dayLabel(r.date)} ${SHIFT_NAME[r.shiftType]}`, `mx:${r.id}`).row();
+  return kb;
+}
+
 /** Drivers: their shifts this week and next (published only). */
 export function scheduleDriverHandlers(db: Db, zone: string) {
   const c = new Composer<BotContext>();
-  const myShifts = async (ctx: BotContext) => {
-    const me = ctx.driver!;
-    const weeks = [weekStartOf(new Date(), zone), nextWeekStart(new Date(), zone)];
+
+  async function myShiftsView(driverId: number) {
+    const now = new Date();
+    const weeks = [weekStartOf(now, zone), nextWeekStart(now, zone)];
     const parts: string[] = [];
+    const rows: ShiftRow[] = [];
     for (const w of weeks) {
       if (stateOf(await weekShifts(db, w, zone)) !== "published") {
         parts.push(`📅 Week of ${dayLabel(w)}: not ready yet. I'll send it when it's published.`);
         continue;
       }
       const end = DateTime.fromISO(w).plus({ days: 6 }).toISODate()!;
-      parts.push(driverWeek(await driverShifts(db, me.id, w, end), w));
+      const mine = await driverShifts(db, driverId, w, end);
+      rows.push(...mine);
+      parts.push(driverWeek(mine, w));
     }
-    await ctx.reply(parts.join("\n\n"));
+    const kb = cantMakeKeyboard(rows, now);
+    if (kb) parts.push("Can't work one of these? Tap it below and the owner will be told.");
+    return { text: parts.join("\n\n"), kb };
+  }
+
+  const myShifts = async (ctx: BotContext) => {
+    const v = await myShiftsView(ctx.driver!.id);
+    await ctx.reply(v.text, { reply_markup: v.kb });
   };
   c.command("myshifts", myShifts);
   c.hears(MENU.myShifts, myShifts);
+
+  // Ask first: an accidental tap would free the shift.
+  c.callbackQuery(/^mx:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const id = ctx.match[1];
+    await ctx.editMessageReplyMarkup({
+      reply_markup: new InlineKeyboard().text("🚫 Yes, I can't make it", `xy:${id}`).row().text("« No, keep it", "mxn"),
+    });
+  });
+
+  // Changed their mind: back to the full list (refreshed).
+  c.callbackQuery("mxn", async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const v = await myShiftsView(ctx.driver!.id);
+    await ctx.editMessageText(v.text, { reply_markup: v.kb }).catch(() => {}); // unchanged
+  });
+
   return c;
 }
