@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { and, asc, eq, gt, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { drivers, events, shifts, type Driver } from "../db/schema.js";
+import { undoCover } from "./points.js";
+import { clearRegular } from "./regular.js";
 
 /** Invite links stop working after this long; the owner can issue a new one. */
 export const INVITE_TTL_MS = 7 * 24 * 3600_000;
@@ -88,14 +90,16 @@ export async function removeDriver(db: Db, driverId: number, actorId: number, no
     if (!before || before.isAdmin || !before.active) return undefined;
     const [driver] = await tx
       .update(drivers)
-      .set({ active: false, tgUserId: null, rotationPosition: null, inviteCode: null, inviteExpiresAt: null })
+      .set({ active: false, tgUserId: null, inviteCode: null, inviteExpiresAt: null })
       .where(eq(drivers.id, driverId))
       .returning();
     await tx.insert(events).values({
       actorDriverId: actorId,
       type: "driver_removed",
-      payload: { driverId, name: before.name, tgUserId: before.tgUserId, rotationPosition: before.rotationPosition },
+      payload: { driverId, name: before.name, tgUserId: before.tgUserId },
     });
+    // Their weekly pattern goes, so those days are free for other drivers.
+    await clearRegular(tx, driverId);
     // Free their shifts that haven't started: drafts stay drafts, live ones become open.
     const freed = await tx
       .update(shifts)
@@ -106,6 +110,8 @@ export async function removeDriver(db: Db, driverId: number, actorId: number, no
       })
       .where(and(eq(shifts.driverId, driverId), gt(shifts.startsAt, now), ne(shifts.status, "cancelled")))
       .returning({ id: shifts.id });
+    // They no longer cover those shifts, so any cover points for them go back.
+    for (const s of freed) await undoCover(tx, s.id, driverId, actorId);
     return { before, driver: driver!, freed: freed.length };
   });
 }
@@ -160,7 +166,7 @@ export async function listDrivers(db: Db, opts: { includeInactive?: boolean } = 
     .select()
     .from(drivers)
     .where(opts.includeInactive ? notAdmin : and(notAdmin, eq(drivers.active, true)))
-    .orderBy(asc(drivers.rotationPosition), asc(drivers.name));
+    .orderBy(asc(drivers.name));
 }
 
 export async function getDriver(db: Db, id: number) {

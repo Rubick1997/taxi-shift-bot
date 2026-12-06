@@ -18,12 +18,14 @@ import { opsHandlers } from "./ops.js";
 import { editHandlers } from "./edit.js";
 import { historyHandlers } from "./history.js";
 import { driverProfileHandlers } from "./driver-profile.js";
+import { regularHandlers } from "./regular.js";
+import { pointsHandlers } from "./points.js";
 
 export function createBot(token: string, db: Db, log: Logger, zone: string, opts: { allowSimulate?: boolean } = {}) {
   const bot = new Bot<BotContext>(token);
   const notify = createNotifier(bot.api, db, log);
   const services = createServices({ db, notify, zone, log });
-  const { weekly, reminders, offers } = services;
+  const { weekly, reminders, offers, points } = services;
 
   // Honour 429 retry_after and retry transient network errors.
   bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 60 }));
@@ -102,11 +104,13 @@ export function createBot(token: string, db: Db, log: Logger, zone: string, opts
   owner.use(drivers_.composer);
   owner.use(driverProfileHandlers(db, services, log, zone));
   owner.use(scheduleOwnerHandlers(db, weekly, log, zone));
+  owner.use(regularHandlers(db, log, zone));
+  owner.use(pointsHandlers(db, notify, log));
   owner.use(editHandlers(db, services, notify, log, zone));
   owner.use(historyHandlers(db, log, zone));
   owner.use(opsHandlers(db, services, log, zone, opts.allowSimulate ?? false));
   bot.use(scheduleDriverHandlers(db, zone));
-  bot.use(driverHandlers(db, reminders, offers, notify, log));
+  bot.use(driverHandlers(db, reminders, offers, points, notify, log));
 
   // Answers to a question the bot asked ("what's the driver's name?").
   owner.on("message:text", async (ctx, next) => {

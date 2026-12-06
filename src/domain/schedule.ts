@@ -1,17 +1,11 @@
 import { DateTime } from "luxon";
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
-import type { Db, DbOrTx } from "../db/client.js";
-import { drivers, events, jobRuns, settings, shifts, slots, vehicles } from "../db/schema.js";
-import { LINES, lineFor, planWeek, positionFor, weekIndex } from "./rota.js";
+import type { Db } from "../db/client.js";
+import { drivers, events, jobRuns, shifts, slots, vehicles } from "../db/schema.js";
+import { planWeek, schedulablePattern } from "./regular.js";
 import { shiftInstants, weekDates, weekStartOf, type ShiftType } from "./time.js";
 
-// ---------------------------------------------------------------- settings / once
-
-export async function getAnchorWeek(db: DbOrTx): Promise<string> {
-  const [row] = await db.select().from(settings).where(eq(settings.key, "rotation_anchor_week"));
-  if (typeof row?.value !== "string") throw new Error("settings.rotation_anchor_week is missing (seed not run?)");
-  return row.value;
-}
+// ---------------------------------------------------------------- once
 
 /** Claim a one-time job key. True only for the first caller. */
 export async function claimOnce(db: Db, key: string): Promise<boolean> {
@@ -131,7 +125,7 @@ export type GenerateResult =
   | { kind: "published" }; // too late, already published
 
 /**
- * Build a week from the rotation template as a draft. With `replaceDraft`,
+ * Build a week from the drivers' regular shifts as a draft. With `replaceDraft`,
  * an existing draft (not yet published) is thrown away and rebuilt.
  */
 export async function generateWeek(
@@ -156,21 +150,8 @@ export async function generateWeek(
       await tx.delete(shifts).where(inArray(shifts.id, existing.map((s) => s.id)));
     }
 
-    const anchor = await getAnchorWeek(tx);
-    const roster = await tx.select().from(drivers).where(isNotNull(drivers.rotationPosition));
-    // Shifts on the day before Monday, so the Sunday→Monday rest rule holds.
-    const prevSunday = DateTime.fromISO(days[0]!).minus({ days: 1 }).toISODate()!;
-    const before = await tx
-      .select({ date: shifts.date, shiftType: shifts.shiftType, driverId: shifts.driverId })
-      .from(shifts)
-      .where(and(eq(shifts.date, prevSunday), isNotNull(shifts.driverId), ne(shifts.status, "cancelled")));
-
-    const plan = planWeek(
-      days,
-      weekIndex(weekStart, anchor),
-      roster,
-      before.map((b) => ({ ...b, driverId: b.driverId! })),
-    );
+    // No rest/cap filtering: the owner approved each pattern when saving it.
+    const plan = planWeek(days, await schedulablePattern(tx));
 
     const slotRows = await tx.select().from(slots);
     const slotId = (code: string, dayType: string) => {
@@ -223,62 +204,4 @@ export async function publishWeek(db: Db, weekStart: string, zone: string, actor
     }
     return rows.length;
   });
-}
-
-// ---------------------------------------------------------------- rotation
-
-/**
- * Put a driver on a line (0..8) for the week starting `weekStart`, or take
- * them off the rotation (line null). If someone else holds that line, the two
- * swap (the other driver gets this driver's old position, or none).
- */
-export async function setRotationLine(
-  db: Db,
-  driverId: number,
-  line: number | null,
-  weekStart: string,
-  actorId: number,
-) {
-  if (line !== null && (line < 0 || line >= LINES)) throw new Error(`bad line ${line}`);
-  const anchor = await getAnchorWeek(db);
-  const w = weekIndex(weekStart, anchor);
-  return db.transaction(async (tx) => {
-    const [me] = await tx.select().from(drivers).where(eq(drivers.id, driverId));
-    if (!me || me.isAdmin || !me.active) return undefined;
-    const newPos = line === null ? null : positionFor(line, w);
-    const oldPos = me.rotationPosition;
-    let swappedWith: { id: number; name: string } | undefined;
-
-    // Free my position first (unique constraint), then move the holder, then me.
-    await tx.update(drivers).set({ rotationPosition: null }).where(eq(drivers.id, me.id));
-    if (newPos !== null) {
-      const [holder] = await tx.select().from(drivers).where(eq(drivers.rotationPosition, newPos));
-      if (holder) {
-        await tx.update(drivers).set({ rotationPosition: oldPos }).where(eq(drivers.id, holder.id));
-        swappedWith = { id: holder.id, name: holder.name };
-      }
-    }
-    await tx.update(drivers).set({ rotationPosition: newPos }).where(eq(drivers.id, me.id));
-    await tx.insert(events).values({
-      actorDriverId: actorId,
-      type: "rotation_changed",
-      payload: { driverId, from: oldPos, to: newPos, swappedWith: swappedWith?.id ?? null, weekStart },
-    });
-    return { driver: me, swappedWith };
-  });
-}
-
-/** Line (0..8) each driver works in a given week, or null. */
-export async function rotationFor(db: Db, weekStart: string) {
-  const anchor = await getAnchorWeek(db);
-  const w = weekIndex(weekStart, anchor);
-  const list = await db
-    .select()
-    .from(drivers)
-    .where(and(eq(drivers.isAdmin, false), eq(drivers.active, true)))
-    .orderBy(asc(drivers.name));
-  return list.map((d) => ({
-    driver: d,
-    line: d.rotationPosition === null ? null : lineFor(d.rotationPosition, w),
-  }));
 }

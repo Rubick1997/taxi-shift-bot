@@ -2,6 +2,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import type { Db, DbOrTx } from "../db/client.js";
 import { drivers, events, shifts, slots, vehicles } from "../db/schema.js";
 import type { ShiftType } from "./time.js";
+import { undoCover, type PointChange } from "./points.js";
 
 export type ShiftDetail = {
   id: number;
@@ -64,7 +65,7 @@ export async function confirmShift(db: Db, shiftId: number, driverId: number, no
 }
 
 export type CantResult =
-  | { kind: "opened"; shift: ShiftDetail }
+  | { kind: "opened"; shift: ShiftDetail; points?: PointChange }
   | { kind: "not_yours" }
   | { kind: "started"; shift: ShiftDetail }; // too late: call the owner
 
@@ -85,6 +86,8 @@ export async function cantMakeIt(db: Db, shiftId: number, driverId: number, now 
       .returning({ id: shifts.id });
     if (!row) return { kind: "not_yours" } as const;
     await tx.insert(events).values({ actorDriverId: driverId, type: "cant_make_it", shiftId, payload: { driverId } });
-    return { kind: "opened", shift: { ...shift, driverId: null, driverName: null, status: "open" as const } } as const;
+    // If they had covered this shift, the point goes back.
+    const points = await undoCover(tx, shiftId, driverId, driverId);
+    return { kind: "opened", shift: { ...shift, driverId: null, driverName: null, status: "open" as const }, points } as const;
   });
 }

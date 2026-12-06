@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../src/db/client.js";
-import { drivers, events, settings, shifts } from "../src/db/schema.js";
+import { drivers, events, shifts } from "../src/db/schema.js";
 import { bootstrapOwner } from "../src/domain/owner.js";
 import { generateWeek, publishWeek } from "../src/domain/schedule.js";
 import { cantMakeIt, confirmShift } from "../src/domain/confirm.js";
@@ -11,11 +11,13 @@ import { createReminders } from "../src/services/reminders.js";
 import type { Notifier } from "../src/bot/notify.js";
 import { setupTestDb } from "./helpers/db.js";
 import { fakeDeps, silentLog } from "./helpers/fakes.js";
+import { PATTERNS, giveRegular } from "./helpers/regular.js";
 
 const TZ = "America/Anchorage";
-const WEEK = "2027-01-11"; // week index 1 from the anchor: position 0 works L2
+const WEEK = "2027-01-11";
 
-// Peter's first shift in WEEK: Wed Jan 13, Morning (M2, Car 2), 06:00 AKST = 15:00Z.
+// Peter's regular shifts are Wed–Sat mornings, so his first shift in WEEK is
+// Wed Jan 13, Morning (M1, Car 1), 06:00 AKST = 15:00Z.
 const DAY_BEFORE_1759 = new Date("2027-01-13T02:59:00Z"); // Tue 17:59 local
 const DAY_BEFORE_1800 = new Date("2027-01-13T03:00:00Z"); // Tue 18:00
 const DAY_BEFORE_2100 = new Date("2027-01-13T06:00:00Z"); // Tue 21:00
@@ -34,10 +36,10 @@ beforeAll(async () => {
 afterAll(async () => pool?.end());
 beforeEach(async () => {
   await reset();
-  await db.update(settings).set({ value: "2027-01-04" }).where(eq(settings.key, "rotation_anchor_week"));
   await bootstrapOwner(db, 42);
-  const [peter] = await db.insert(drivers).values({ name: "Peter", tgUserId: 1001, rotationPosition: 0 }).returning();
+  const [peter] = await db.insert(drivers).values({ name: "Peter", tgUserId: 1001 }).returning();
   peterId = peter!.id;
+  await giveRegular(db, peterId, PATTERNS[1]!);
   await generateWeek(db, WEEK, TZ);
   await publishWeek(db, WEEK, TZ, null);
   const [s] = await db
@@ -54,7 +56,7 @@ describe("reminders via tick()", () => {
     expect(await tick(DAY_BEFORE_1800, deps)).toEqual(["reminder"]);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.to).toBe("Peter");
-    expect(sent[0]!.text).toContain("Tomorrow: Morning 6am–2pm, Car 2");
+    expect(sent[0]!.text).toContain("Tomorrow: Morning 6am–2pm, Car 1");
     expect(sent[0]!.buttons).toEqual([`c:${shiftId}`, `x:${shiftId}`]);
   });
 
@@ -73,7 +75,7 @@ describe("reminders via tick()", () => {
     expect(await tick(SHIFT_DAY_0400, deps)).toEqual(["owner_unconfirmed"]);
     expect(await tick(SHIFT_DAY_0400, deps)).toEqual([]);
     expect(sent.map((m) => m.to)).toEqual(["Peter", "Peter", "admins"]);
-    expect(sent[2]!.text).toBe("⚠️ Peter hasn't confirmed Wed, Jan 13 Morning (Car 2).");
+    expect(sent[2]!.text).toBe("⚠️ Peter hasn't confirmed Wed, Jan 13 Morning (Car 1).");
     // Nothing after the shift started.
     expect(await tick(SHIFT_START, deps)).toEqual([]);
   });

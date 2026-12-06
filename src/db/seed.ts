@@ -45,6 +45,7 @@ export async function seed(db: Db, zone: string, now: Date = new Date()) {
   await db
     .insert(settings)
     .values([
+      // Legacy: the old rotation's anchor. Unused since regular shifts; kept so seeding stays unchanged.
       { key: "rotation_anchor_week", value: weekStartOf(DateTime.fromJSDate(now), zone) },
       { key: "reminder_local_time", value: "18:00" },
     ])

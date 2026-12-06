@@ -4,6 +4,7 @@ import { drivers, events, offerMessages, offers, shifts, type Driver } from "../
 import { candidates, eligibility } from "./assign.js";
 import { getShift, type ShiftDetail } from "./confirm.js";
 import type { Reason } from "./eligibility.js";
+import { awardCover, type PointChange } from "./points.js";
 
 /** The shift's current unfilled offer, if any. */
 export async function openOffer(db: Db, shiftId: number) {
@@ -64,7 +65,7 @@ export async function offerMessagesFor(db: Db, shiftId: number) {
 }
 
 export type TakeResult =
-  | { kind: "taken"; shift: ShiftDetail; driver: Driver }
+  | { kind: "taken"; shift: ShiftDetail; driver: Driver; points?: PointChange }
   | { kind: "already_filled"; by: string | null }
   | { kind: "not_eligible"; reasons: Reason[] }
   | { kind: "started" }
@@ -109,6 +110,8 @@ export async function takeOffer(db: Db, offerId: number, driverId: number, now =
     }
     await tx.update(offers).set({ filledBy: driverId, filledAt: now }).where(eq(offers.id, offerId));
     await tx.insert(events).values({ actorDriverId: driverId, type: "taken", shiftId: shift.id, payload: { offerId } });
-    return { kind: "taken", shift: (await getShift(tx, shift.id))!, driver } as const;
+    // Covering an empty live shift earns a point (`shift` is the state before the claim).
+    const points = await awardCover(tx, shift, driverId, driverId);
+    return { kind: "taken", shift: (await getShift(tx, shift.id))!, driver, points } as const;
   });
 }

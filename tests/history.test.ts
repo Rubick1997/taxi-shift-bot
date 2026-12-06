@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type pg from "pg";
 import { eq } from "drizzle-orm";
 import type { Db } from "../src/db/client.js";
-import { drivers, events, settings, shifts } from "../src/db/schema.js";
+import { drivers, events, shifts } from "../src/db/schema.js";
 import { bootstrapOwner } from "../src/domain/owner.js";
 import { generateWeek, publishWeek } from "../src/domain/schedule.js";
 import { cantMakeIt, confirmShift } from "../src/domain/confirm.js";
@@ -15,6 +15,7 @@ import { ask, clearPending, waitingFor } from "../src/bot/prompts.js";
 import type { BotContext } from "../src/bot/context.js";
 import { setupTestDb } from "./helpers/db.js";
 import { fakeDeps } from "./helpers/fakes.js";
+import { PATTERNS, giveRegular } from "./helpers/regular.js";
 
 const TZ = "America/Anchorage";
 const WEEK = "2027-01-11";
@@ -56,18 +57,18 @@ describe("history and export (db)", () => {
   afterAll(async () => pool?.end());
   beforeEach(async () => {
     await reset();
-    await db.update(settings).set({ value: "2027-01-04" }).where(eq(settings.key, "rotation_anchor_week"));
     ownerId = (await bootstrapOwner(db, 42)).driver.id;
     await db.update(drivers).set({ name: "Rustam" }).where(eq(drivers.id, ownerId));
     const [p, a] = await db
       .insert(drivers)
       .values([
-        { name: "Peter", tgUserId: 1001, rotationPosition: 0 },
+        { name: "Peter", tgUserId: 1001 },
         { name: "Ali", tgUserId: 1002 },
       ])
       .returning();
     peterId = p!.id;
     aliId = a!.id;
+    await giveRegular(db, peterId, PATTERNS[1]!); // Wed–Sat mornings
     await generateWeek(db, WEEK, TZ);
     await publishWeek(db, WEEK, TZ, ownerId);
   });
@@ -87,7 +88,7 @@ describe("history and export (db)", () => {
     expect(h.shifts.map((s) => s.date)).toEqual(["2027-01-13", "2027-01-15", "2027-01-16"]);
     const text = historyText("Peter", h.shifts, h.events, await driverNames(db), TZ);
     expect(text).toContain("📜 Peter: the last 30 days");
-    expect(text).toContain("Wed, Jan 13 · Morning 6am–2pm · Car 2 ✅");
+    expect(text).toContain("Wed, Jan 13 · Morning 6am–2pm · Car 1 ✅");
     expect(text).toContain("Peter confirmed Wed, Jan 13 Morning");
     expect(text).toContain("Peter couldn't make Thu, Jan 14 Morning");
 
@@ -102,7 +103,7 @@ describe("history and export (db)", () => {
     expect(shiftsFile!.rows).toBe(31);
     const lines = shiftsFile!.data.replace("﻿", "").trim().split("\r\n");
     expect(lines[0]).toBe("Date,Day,Shift,Starts,Ends,Car,Driver,Status,Confirmed at,Slot");
-    expect(lines).toContain("2027-01-13,Wed,Morning,2027-01-13 06:00,2027-01-13 14:00,Car 2,Peter,published,,M2");
+    expect(lines).toContain("2027-01-13,Wed,Morning,2027-01-13 06:00,2027-01-13 14:00,Car 1,Peter,published,,M1");
     expect(historyFile!.data).toContain("Rustam published the week of Mon, Jan 11");
   });
 

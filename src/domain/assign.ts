@@ -4,6 +4,7 @@ import type { Db, DbOrTx } from "../db/client.js";
 import { drivers, events, offers, shifts, vehicles, type Driver } from "../db/schema.js";
 import { canWork, type Eligibility, type ShiftRef } from "./eligibility.js";
 import { getShift, type ShiftDetail } from "./confirm.js";
+import { awardCover, undoCover, type PointChange } from "./points.js";
 
 /**
  * Each driver's other shifts around `date`: the whole Mon–Sun week plus the
@@ -56,7 +57,7 @@ export async function candidates(db: Db, shift: { id: number } & ShiftRef) {
 }
 
 export type AssignResult =
-  | { kind: "assigned"; shift: ShiftDetail; previous: Driver | undefined; newDriver: Driver; overridden: boolean }
+  | { kind: "assigned"; shift: ShiftDetail; previous: Driver | undefined; newDriver: Driver; overridden: boolean; points: PointChange[] }
   | { kind: "needs_override"; check: Extract<Eligibility, { ok: false }>; driver: Driver }
   | { kind: "same" }
   | { kind: "gone" }; // shift or driver no longer exists / is cancelled
@@ -105,8 +106,14 @@ export async function assignDriver(
       shiftId,
       payload: { driverId, previousDriverId: shift.driverId, reasons: check.ok ? [] : check.reasons },
     });
+    // Points: the replaced driver loses a cover point they held for this
+    // shift; filling an empty live shift earns one (drafts earn nothing).
+    const points = [
+      shift.driverId ? await undoCover(tx, shiftId, shift.driverId, actorId) : undefined,
+      await awardCover(tx, shift, driverId, actorId),
+    ].filter((p): p is PointChange => p !== undefined);
     const detail = (await getShift(tx, shiftId))!;
-    return { kind: "assigned", shift: detail, previous, newDriver: driver, overridden: !check.ok } as const;
+    return { kind: "assigned", shift: detail, previous, newDriver: driver, overridden: !check.ok, points } as const;
   });
 }
 
@@ -121,7 +128,8 @@ export async function unassignDriver(db: Db, shiftId: number, actorId: number) {
       .set({ driverId: null, confirmedAt: null, status: shift.status === "draft" ? "draft" : "open" })
       .where(eq(shifts.id, shiftId));
     await tx.insert(events).values({ actorDriverId: actorId, type: "unassigned", shiftId, payload: { driverId: shift.driverId } });
-    return { previous: previous!, shift: (await getShift(tx, shiftId))! };
+    const points = await undoCover(tx, shiftId, shift.driverId, actorId);
+    return { previous: previous!, shift: (await getShift(tx, shiftId))!, points };
   });
 }
 

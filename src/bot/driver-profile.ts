@@ -8,8 +8,9 @@ import { getShift } from "../domain/confirm.js";
 import { getDriver, listDrivers } from "../domain/drivers.js";
 import { REASON_TEXT, WEEKLY_CAP } from "../domain/eligibility.js";
 import { driverHistory, driverNames } from "../domain/history.js";
-import { LINES, describeLine, lineFor, weekIndex } from "../domain/rota.js";
-import { driverUpcoming, getAnchorWeek, nextWeekStart, setRotationLine, type ShiftRow } from "../domain/schedule.js";
+import { PAYOUT_DOLLARS, POINTS_PER_PAYOUT, balanceOf, dollarsFor } from "../domain/points.js";
+import { regularFor } from "../domain/regular.js";
+import { driverUpcoming, nextWeekStart, type ShiftRow } from "../domain/schedule.js";
 import { weekStartOf } from "../domain/time.js";
 import type { Logger } from "../logger.js";
 import type { Services } from "../services/index.js";
@@ -18,14 +19,17 @@ import type { BotContext } from "./context.js";
 import { SHIFT_NAME, dayLabel, driverStatus, shiftHours, shiftShort } from "./format.js";
 import { eventSentence, historyText } from "./history-format.js";
 import { MENU } from "./menu.js";
+import { regularCallbacks, regularLine } from "./regular.js";
+import { PAYOUT_RULE, pointsWord } from "../services/points.js";
 
 // Callback data (≤ 64 bytes):
 //   dv            all drivers                  dvr          removed drivers
 //   dp:<d>        a driver's page              dph:<d>      their history
 //   dg:<d>        shifts they could take       dga:<d>:<s>  give shift s   dgf:<d>:<s>  ... despite warnings
 //   dt:<d>        their shifts, to take off    dtx:<d>:<s>  take off? (ask) dty:<d>:<s> taken off (confirmed)
-//   dro:<d>       pick a rotation line         drs:<d>:<n|-> set line n or none
 // Reused from owner.ts: da (add), rl:<d> (new link), rd:<d> (remove).
+// From regular.ts: rg0 (everyone's regular shifts), rgd:<d>:p (this driver's).
+// From points.ts: pq:<d>:p (mark $50 paid).
 
 const back = (d: number) => new InlineKeyboard().text("« Back", `dp:${d}`);
 const plusDays = (date: string, n: number) => DateTime.fromISO(date).plus({ days: n }).toISODate()!;
@@ -52,7 +56,7 @@ export function driverProfileHandlers(db: Db, services: Services, log: Logger, z
       if (i % 2 === 1) kb.row();
     });
     if (active.length % 2 === 1) kb.row();
-    kb.text("➕ Add a driver", "da").text("🔁 Rotation lines", "rv0").row();
+    kb.text("➕ Add a driver", "da").text("📌 Regular shifts", "rg0").row();
     if (removed) kb.text(`🗂 Removed drivers (${removed})`, "dvr");
     const text = active.length
       ? `👥 Drivers (${active.length})\n\nTap a name to see their shifts, give them a shift, or change their details.\n⏳ = hasn't connected yet · ⛔ = blocked the bot`
@@ -99,12 +103,10 @@ export function driverProfileHandlers(db: Db, services: Services, log: Logger, z
   async function profileView(d: Driver) {
     const lines = [`👤 ${d.name}`, driverStatus(d, zone)];
 
-    const w = weekIndex(nextWeek(), await getAnchorWeek(db));
-    lines.push(
-      d.rotationPosition === null
-        ? "🔁 Not in the rotation"
-        : `🔁 Rotation: line ${lineFor(d.rotationPosition, w) + 1} in the week of ${dayLabel(nextWeek())}`,
-    );
+    lines.push(regularLine(await regularFor(db, d.id)));
+    const pts = await balanceOf(db, d.id);
+    const owed = dollarsFor(pts);
+    lines.push(`⭐ Points: ${pointsWord(pts)}${owed ? ` (= $${owed} to pay)` : ""} · ${PAYOUT_RULE}`);
 
     // Counts include past days of this week, which the weekly limit counts too.
     const all = await driverUpcoming(db, d.id, thisWeek(), lastDay());
@@ -129,13 +131,14 @@ export function driverProfileHandlers(db: Db, services: Services, log: Logger, z
       .text("➕ Give a shift", `dg:${d.id}`)
       .text("➖ Take off a shift", `dt:${d.id}`)
       .row()
-      .text("🔁 Rotation line", `dro:${d.id}`)
+      .text("📌 Regular shifts", regularCallbacks.driver(d.id, "p"))
       .text("📜 History", `dph:${d.id}`)
       .row()
       .text("🔗 New link", `rl:${d.id}`)
       .text("🗑 Remove", `rd:${d.id}`)
-      .row()
-      .text("« All drivers", "dv");
+      .row();
+    if (pts >= POINTS_PER_PAYOUT) kb.text(`💵 Mark $${PAYOUT_DOLLARS} paid`, `pq:${d.id}:p`).row();
+    kb.text("« All drivers", "dv");
     return { text: lines.join("\n"), kb };
   }
 
@@ -208,7 +211,7 @@ export function driverProfileHandlers(db: Db, services: Services, log: Logger, z
     }
     await ctx.answerCallbackQuery({ text: "Done ✅" });
     log.info({ shiftId, driverId, overridden: res.overridden }, "owner gave shift from driver page");
-    const told = await services.changes.assigned(res.shift, res.newDriver, res.previous);
+    const told = await services.changes.assigned(res.shift, res.newDriver, res.previous, res.points);
     await showProfile(
       ctx,
       driverId,
@@ -260,40 +263,8 @@ export function driverProfileHandlers(db: Db, services: Services, log: Logger, z
     }
     await ctx.answerCallbackQuery({ text: "Done ✅" });
     log.info({ shiftId: s.id, driverId }, "owner took driver off shift from driver page");
-    const told = await services.changes.unassigned(res.shift, res.previous);
+    const told = await services.changes.unassigned(res.shift, res.previous, res.points);
     await showProfile(ctx, driverId, `➖ ${res.previous.name} is off ${shiftShort(res.shift)}.${told ? " They've been told, and the shift is open now." : ""}`);
-  });
-
-  // ------------------------------------------------------------ rotation line
-
-  c.callbackQuery(/^dro:(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const d = await getDriver(db, Number(ctx.match[1]));
-    if (!d?.active) return showProfile(ctx, Number(ctx.match[1]));
-    const kb = new InlineKeyboard();
-    for (let l = 0; l < LINES; l++) {
-      kb.text(`Line ${l + 1}`, `drs:${d.id}:${l}`);
-      if (l % 3 === 2) kb.row();
-    }
-    kb.text("Not in the rotation", `drs:${d.id}:-`).row().text("« Back", `dp:${d.id}`);
-    const lines = Array.from({ length: LINES }, (_, l) => `Line ${l + 1}: ${describeLine(l)}`);
-    await ctx.editMessageText(
-      `🔁 Which line should ${d.name} work in the week of ${dayLabel(nextWeek())}?\nIf someone already has it, they swap. Each week everyone moves to the next line.\n\n${lines.join("\n")}`,
-      { reply_markup: kb },
-    );
-  });
-
-  c.callbackQuery(/^drs:(\d+):(\d|-)$/, async (ctx) => {
-    const driverId = Number(ctx.match[1]);
-    const lineNo = ctx.match[2] === "-" ? null : Number(ctx.match[2]);
-    const res = await setRotationLine(db, driverId, lineNo, nextWeek(), ctx.driver!.id);
-    if (!res) return ctx.answerCallbackQuery({ text: "That driver is removed." });
-    await ctx.answerCallbackQuery({ text: res.swappedWith ? `Swapped with ${res.swappedWith.name}` : "Saved ✅" });
-    await showProfile(
-      ctx,
-      driverId,
-      "🔁 Saved. If next week is already built as a draft, open 📅 Schedule and tap 🔄 Rebuild to use the new lines.",
-    );
   });
 
   // ------------------------------------------------------------ history

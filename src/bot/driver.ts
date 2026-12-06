@@ -4,6 +4,7 @@ import { cantMakeIt, confirmShift } from "../domain/confirm.js";
 import type { Logger } from "../logger.js";
 import type { Reminders } from "../services/reminders.js";
 import type { Offers } from "../services/offers.js";
+import type { PointsService } from "../services/points.js";
 import { takeOffer } from "../domain/offers.js";
 import { REASON_TEXT_YOU } from "../domain/eligibility.js";
 import { confirmKeyboard } from "../services/reminders.js";
@@ -16,7 +17,7 @@ import type { Notifier } from "./notify.js";
 //                t:<offer> take an open shift
 
 /** Driver buttons on reminders. Mounted behind the "connected" gate. */
-export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, notify: Notifier, log: Logger) {
+export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, points: PointsService, notify: Notifier, log: Logger) {
   const c = new Composer<BotContext>();
 
   /** Append a result line to the tapped message and drop its buttons. */
@@ -84,6 +85,7 @@ export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, not
     await settle(ctx, `🚫 You're off ${shiftShort(res.shift)}. The owner has been told.`);
     await clearOtherButtons(ctx.api, shiftId, ctx.chat!.id, ctx.callbackQuery.message?.message_id);
     log.info({ shiftId, driverId: me.id }, "can't make it");
+    await points.announce(res.points);
     // Offer it to everyone who can take it, then tell the owner what happened.
     const offer = await offers.broadcast(shiftId, null);
     const summary =
@@ -104,6 +106,7 @@ export function driverHandlers(db: Db, reminders: Reminders, offers: Offers, not
         await offers.closeMessages(res.shift, me, ctx.callbackQuery.message?.message_id);
         await notify.toAdmins(`🙋 ${me.name} took ${shiftShort(res.shift)}. It's covered and confirmed.`);
         log.info({ shiftId: res.shift.id, driverId: me.id }, "offer taken");
+        await points.announce(res.points);
         return;
       case "already_filled": {
         const by = res.by ? `${res.by} already took it.` : "It's already filled.";

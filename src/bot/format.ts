@@ -19,8 +19,7 @@ export function driverStatus(d: Driver, zone: string, now = new Date()): string 
 }
 
 export function driverLine(d: Driver, i: number, zone: string): string {
-  const rota = d.rotationPosition === null ? " · no rotation line" : "";
-  return `${i + 1}. ${d.name} — ${driverStatus(d, zone)}${rota}`;
+  return `${i + 1}. ${d.name} — ${driverStatus(d, zone)}`;
 }
 
 /**

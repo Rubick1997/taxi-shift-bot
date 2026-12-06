@@ -3,6 +3,7 @@ import type { EventRow } from "../domain/history.js";
 import { REASON_TEXT, type Reason } from "../domain/eligibility.js";
 import type { ShiftRow } from "../domain/schedule.js";
 import { SHIFT_NAME, dayLabel, shiftHours } from "./format.js";
+import { describeDays } from "../domain/regular.js";
 
 /** "Tue, Dec 8 Morning" for an event's shift, or "" if none. */
 function shiftOf(e: EventRow): string {
@@ -38,7 +39,8 @@ export function eventSentence(e: EventRow, names: Map<number, string>): string {
     case "published":
       return `${who} published the week of ${dayLabel(String(p.weekStart))}`;
     case "week_generated":
-      return `The week of ${dayLabel(String(p.weekStart))} was built from the rotation`;
+      // Weeks built before regular shifts existed came from the old rotation.
+      return `The week of ${dayLabel(String(p.weekStart))} was built from regular shifts`;
     case "driver_added":
       return `${who} added ${String(p.name ?? name("driverId"))}`;
     case "driver_linked":
@@ -47,8 +49,19 @@ export function eventSentence(e: EventRow, names: Map<number, string>): string {
       return `${who} sent ${name("driverId")} a new link`;
     case "driver_removed":
       return `${who} removed ${String(p.name ?? name("driverId"))}`;
-    case "rotation_changed":
+    case "rotation_changed": // old rows, from before regular shifts
       return `${who} changed ${name("driverId")}'s rotation line`;
+    case "regular_changed": {
+      const type = SHIFT_NAME[p.shiftType as keyof typeof SHIFT_NAME] ?? "regular";
+      const days = Array.isArray(p.weekdays) ? describeDays(p.weekdays as number[]) : "none";
+      return `${who} set ${name("driverId")}'s regular ${type} days: ${days}`;
+    }
+    case "points_awarded":
+      return `${name("driverId")} got 1 point for covering ${s}`;
+    case "points_removed":
+      return `${name("driverId")} lost the point for covering ${s}`;
+    case "points_paid":
+      return `${who} marked $${String(p.dollars ?? 50)} paid to ${name("driverId")} (${String(p.points ?? 10)} points)`;
     case "owner_bootstrapped":
       return "The owner account was set up";
     default:

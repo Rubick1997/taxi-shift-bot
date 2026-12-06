@@ -2,23 +2,18 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { eq } from "drizzle-orm";
 import type { Db } from "../src/db/client.js";
-import { drivers, settings } from "../src/db/schema.js";
+import { drivers, events, regularShifts } from "../src/db/schema.js";
 import { bootstrapOwner } from "../src/domain/owner.js";
-import {
-  generateWeek,
-  publishWeek,
-  rotationFor,
-  setRotationLine,
-  stateOf,
-  weekShifts,
-} from "../src/domain/schedule.js";
+import { generateWeek, publishWeek, stateOf, weekShifts } from "../src/domain/schedule.js";
+import { regularFor, saveRegular, maskOf, MASK_MON_FRI } from "../src/domain/regular.js";
+import { removeDriver } from "../src/domain/drivers.js";
 import { tick } from "../src/jobs/tick.js";
 import { setupTestDb } from "./helpers/db.js";
 import { fakeDeps } from "./helpers/fakes.js";
+import { giveRegular, team as makeTeam } from "./helpers/regular.js";
 
 const TZ = "America/Anchorage";
-const ANCHOR = "2027-01-04"; // a Monday
-const WEEK = "2027-01-11"; // anchor + 1 week
+const WEEK = "2027-01-11"; // a Monday
 
 let db: Db;
 let pool: pg.Pool;
@@ -31,17 +26,11 @@ beforeAll(async () => {
 afterAll(async () => pool?.end());
 beforeEach(async () => {
   await reset();
-  await db.update(settings).set({ value: ANCHOR }).where(eq(settings.key, "rotation_anchor_week"));
   ownerId = (await bootstrapOwner(db, 42)).driver.id;
 });
 
-/** n connected drivers on positions 0..n-1. */
-async function team(n: number) {
-  return db
-    .insert(drivers)
-    .values(Array.from({ length: n }, (_, i) => ({ name: `D${i}`, tgUserId: 1000 + i, rotationPosition: i })))
-    .returning();
-}
+/** n connected drivers D0.., driver i on pattern i (9 together fill every slot). */
+const team = (n: number, patterns?: (number | null)[]) => makeTeam(db, n, patterns);
 
 describe("generateWeek", () => {
   it("builds 31 draft shifts with the right instants and default cars", async () => {
@@ -55,8 +44,8 @@ describe("generateWeek", () => {
     const mon = rows.filter((r) => r.date === WEEK);
     expect(mon.map((r) => `${r.code}:${r.vehicleLabel}`)).toEqual(["M1:Car 1", "M2:Car 2", "D:Car 3", "E1:Car 4", "E2:Car 5"]);
     expect(mon[0]!.startsAt.toISOString()).toBe("2027-01-11T15:00:00.000Z"); // 6am AKST
-    // Week index 1: position 0 works line L2 (Wed, Thu M2; Fri M1; Sat M).
-    expect(rows.filter((r) => r.driverName === "D0").map((r) => `${r.date.slice(8)}${r.code}`)).toEqual(["13M2", "14M2", "15M1", "16M"]);
+    // D1's pattern is Wed–Sat mornings; D0 (lower id) has Wed/Thu M1, so D1 gets M2 there.
+    expect(rows.filter((r) => r.driverName === "D1").map((r) => `${r.date.slice(8)}${r.code}`)).toEqual(["13M2", "14M2", "15M1", "16M"]);
   });
 
   it("is idempotent, rebuilds drafts on request, and never touches a published week", async () => {
@@ -78,41 +67,115 @@ describe("generateWeek", () => {
     expect(await weekShifts(db, WEEK, TZ)).toHaveLength(31);
   });
 
-  it("leaves empty slots for missing or unconnected drivers", async () => {
-    await db.insert(drivers).values([
-      { name: "Peter", tgUserId: 1, rotationPosition: 0 },
-      { name: "Unlinked", tgUserId: null, rotationPosition: 1 },
-    ]);
+  it("skips unconnected, removed and admin drivers, leaving their slots empty", async () => {
+    const [peter, unlinked, gone] = await db
+      .insert(drivers)
+      .values([
+        { name: "Peter", tgUserId: 1 },
+        { name: "Unlinked", tgUserId: null },
+        { name: "Gone", tgUserId: 3, active: false },
+      ])
+      .returning();
+    await giveRegular(db, peter!.id, [[1, "morning"], [2, "morning"], [3, "morning"], [4, "morning"]]);
+    await giveRegular(db, unlinked!.id, [[5, "morning"]]);
+    await giveRegular(db, gone!.id, [[6, "morning"]]);
+    await giveRegular(db, ownerId, [[1, "evening"]]); // admins are never built in
     const res = await generateWeek(db, WEEK, TZ);
-    expect(res).toMatchObject({ kind: "created", filled: 4 });
+    expect(res).toEqual({ kind: "created", filled: 4, empty: 27 });
+    const rows = await weekShifts(db, WEEK, TZ);
+    expect(rows).toHaveLength(31);
+    expect(rows.filter((r) => r.driverId !== null).every((r) => r.driverName === "Peter" && r.code === "M1")).toBe(true);
+    // Everything else stays empty for the owner.
+    expect(rows.filter((r) => r.date === WEEK && r.shiftType === "evening").map((r) => r.driverId)).toEqual([null, null]);
   });
 
-  it("keeps the Sunday→Monday rest rule against the previous week", async () => {
-    await team(9);
-    const prev = "2027-01-04";
-    await generateWeek(db, prev, TZ);
+  it("fills a shift type's slots in order by driver id (M1 then M2), extras ignored", async () => {
+    const [a, b, c] = await team(3, [null, null, null]);
+    // All three want Monday morning; capacity is 2. Saturday has room for 1.
+    for (const d of [c!, a!, b!]) await giveRegular(db, d.id, [[1, "morning"], [6, "morning"]]);
     await generateWeek(db, WEEK, TZ);
-    const sunEvening = (await weekShifts(db, prev, TZ)).find((r) => r.date === "2027-01-10" && r.shiftType === "evening")!;
-    const monMornings = (await weekShifts(db, WEEK, TZ)).filter((r) => r.date === WEEK && r.shiftType === "morning");
-    expect(monMornings.map((r) => r.driverId)).not.toContain(sunEvening.driverId);
+    const rows = await weekShifts(db, WEEK, TZ);
+    const at = (date: string, code: string) => rows.find((r) => r.date === date && r.code === code)!.driverId;
+    expect(at(WEEK, "M1")).toBe(a!.id);
+    expect(at(WEEK, "M2")).toBe(b!.id);
+    expect(at("2027-01-16", "M")).toBe(a!.id);
+    expect(rows.filter((r) => r.driverId === c!.id)).toEqual([]);
+  });
+
+  it("doesn't drop shifts for rest or weekly-limit rules (the owner approved the pattern)", async () => {
+    const [d] = await db.insert(drivers).values({ name: "Busy", tgUserId: 9 }).returning();
+    // Every evening plus Mon/Tue mornings: same day twice, evening→morning, and 9 a week.
+    await giveRegular(db, d!.id, [
+      ...[1, 2, 3, 4, 5, 6, 7].map((w) => [w, "evening"] as [number, "evening"]),
+      [1, "morning"],
+      [2, "morning"],
+    ]);
+    expect(await generateWeek(db, WEEK, TZ)).toMatchObject({ filled: 9 });
+  });
+
+  it("a rebuild (replaceDraft) picks up changed regular shifts", async () => {
+    const [a] = await team(1);
+    await generateWeek(db, WEEK, TZ);
+    expect((await weekShifts(db, WEEK, TZ)).filter((r) => r.driverId === a!.id)).toHaveLength(4);
+
+    expect(await saveRegular(db, a!.id, "morning", 0, ownerId)).toMatchObject({ kind: "saved", changed: true });
+    expect(await saveRegular(db, a!.id, "evening", MASK_MON_FRI, ownerId)).toMatchObject({ kind: "saved", changed: true });
+    // Not rebuilt yet: the draft keeps the old pattern.
+    expect((await generateWeek(db, WEEK, TZ)).kind).toBe("exists");
+    await generateWeek(db, WEEK, TZ, { replaceDraft: true });
+    const mine = (await weekShifts(db, WEEK, TZ)).filter((r) => r.driverId === a!.id);
+    expect(mine.map((r) => `${r.date.slice(8)}${r.code}`)).toEqual(["11E1", "12E1", "13E1", "14E1", "15E1"]);
   });
 });
 
-describe("rotation lines", () => {
-  it("sets a line for a week and swaps when it's taken", async () => {
-    const [a, b] = await team(2); // a: pos 0, b: pos 1
-    // In WEEK (index 1): a works L2 (line 1), b works L3 (line 2).
-    let view = await rotationFor(db, WEEK);
-    expect(view.map((x) => [x.driver.name, x.line])).toEqual([["D0", 1], ["D1", 2]]);
+describe("saving regular shifts", () => {
+  it("refuses a day that's already full and names who has it", async () => {
+    const [a, b, c] = await team(3, [null, null, null]);
+    expect((await saveRegular(db, a!.id, "morning", maskOf([1, 6]), ownerId)).kind).toBe("saved");
+    expect((await saveRegular(db, b!.id, "morning", maskOf([1]), ownerId)).kind).toBe("saved");
+    // Monday has 2 morning places (both taken); Saturday 1 (taken).
+    expect(await saveRegular(db, c!.id, "morning", maskOf([1, 2]), ownerId)).toEqual({ kind: "full", weekday: 1, names: ["D0", "D1"] });
+    expect(await saveRegular(db, c!.id, "morning", maskOf([6]), ownerId)).toEqual({ kind: "full", weekday: 6, names: ["D0"] });
+    expect(await regularFor(db, c!.id)).toEqual([]);
+    expect((await saveRegular(db, c!.id, "morning", maskOf([2, 3]), ownerId)).kind).toBe("saved");
+  });
 
-    const res = await setRotationLine(db, a!.id, 2, WEEK, ownerId); // a takes b's line
-    expect(res?.swappedWith?.name).toBe("D1");
-    view = await rotationFor(db, WEEK);
-    expect(view.map((x) => [x.driver.name, x.line])).toEqual([["D0", 2], ["D1", 1]]);
+  it("two saves racing for the last place: only one gets it", async () => {
+    const [a, b] = await team(2, [null, null]);
+    const res = await Promise.all([
+      saveRegular(db, a!.id, "midday", maskOf([7]), ownerId),
+      saveRegular(db, b!.id, "midday", maskOf([7]), ownerId),
+    ]);
+    expect(res.map((r) => r.kind).sort()).toEqual(["full", "saved"]);
+    expect(await db.select().from(regularShifts)).toHaveLength(1);
+  });
 
-    await setRotationLine(db, b!.id, null, WEEK, ownerId);
-    view = await rotationFor(db, WEEK);
-    expect(view.map((x) => [x.driver.name, x.line])).toEqual([["D0", 2], ["D1", null]]);
+  it("warns about rule problems unless forced, and logs the change", async () => {
+    const [a] = await team(1, [null]);
+    await saveRegular(db, a!.id, "evening", maskOf([7]), ownerId);
+    const res = await saveRegular(db, a!.id, "morning", maskOf([1, 7]), ownerId);
+    expect(res).toEqual({
+      kind: "problems",
+      problems: [{ kind: "same_day", weekday: 7 }, { kind: "no_rest", weekday: 7 }],
+    });
+    expect((await regularFor(db, a!.id)).length).toBe(1); // nothing saved
+
+    expect(await saveRegular(db, a!.id, "morning", maskOf([1, 7]), ownerId, true)).toMatchObject({ kind: "saved", changed: true });
+    expect(await regularFor(db, a!.id)).toHaveLength(3);
+    const ev = await db.select().from(events).where(eq(events.type, "regular_changed"));
+    expect(ev.at(-1)!.payload).toMatchObject({ driverId: a!.id, shiftType: "morning", weekdays: [1, 7] });
+
+    // Saving the same days again changes nothing and logs nothing.
+    expect(await saveRegular(db, a!.id, "morning", maskOf([1, 7]), ownerId, true)).toMatchObject({ changed: false });
+    expect(await db.select().from(events).where(eq(events.type, "regular_changed"))).toHaveLength(ev.length);
+  });
+
+  it("removing a driver frees their regular shifts", async () => {
+    const [a] = await team(1);
+    expect(await regularFor(db, a!.id)).toHaveLength(4);
+    await removeDriver(db, a!.id, ownerId);
+    expect(await regularFor(db, a!.id)).toEqual([]);
+    expect(await saveRegular(db, a!.id, "morning", 1, ownerId)).toEqual({ kind: "gone" });
   });
 });
 
@@ -166,16 +229,17 @@ describe("tick", () => {
 describe("publish", () => {
   it("DMs every connected driver their own week once, and the owner the grid", async () => {
     const crew = await team(3);
-    await db.insert(drivers).values({ name: "NotConnected", rotationPosition: 5 });
+    const [nc] = await db.insert(drivers).values({ name: "NotConnected" }).returning();
+    await giveRegular(db, nc!.id, [[3, "evening"]]);
     const { deps, sent } = fakeDeps(db, TZ);
     const weekly = deps.weekly;
     await generateWeek(db, WEEK, TZ);
 
     const res = await weekly.publish(WEEK, ownerId);
     expect(res).toEqual({ changed: 31, notified: 3 });
-    const d0 = sent.find((m) => m.to === "D0")!.text;
-    expect(d0).toContain("Wed, Jan 13 · Morning 6am–2pm · Car 2");
-    expect(d0).toContain("Sat, Jan 16 · Morning 6am–2pm · Car 1");
+    const d1 = sent.find((m) => m.to === "D1")!.text;
+    expect(d1).toContain("Wed, Jan 13 · Morning 6am–2pm · Car 2");
+    expect(d1).toContain("Sat, Jan 16 · Morning 6am–2pm · Car 1");
     expect(sent.some((m) => m.to === "NotConnected")).toBe(false);
     expect(sent.filter((m) => m.to === "admins")).toHaveLength(1);
 

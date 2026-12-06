@@ -1,31 +1,21 @@
 import { Composer, InlineKeyboard } from "grammy";
 import { DateTime } from "luxon";
 import type { Db } from "../db/client.js";
-import { getDriver } from "../domain/drivers.js";
-import { LINES, describeLine } from "../domain/rota.js";
-import {
-  driverShifts,
-  generateWeek,
-  nextWeekStart,
-  rotationFor,
-  setRotationLine,
-  stateOf,
-  weekShifts,
-  type ShiftRow,
-} from "../domain/schedule.js";
+import { balanceOf } from "../domain/points.js";
+import { driverShifts, generateWeek, nextWeekStart, stateOf, weekShifts, type ShiftRow } from "../domain/schedule.js";
 import { weekStartOf } from "../domain/time.js";
 import type { Logger } from "../logger.js";
 import type { Weekly } from "../services/weekly.js";
 import type { BotContext } from "./context.js";
 import { SHIFT_NAME, dayLabel, driverWeek } from "./format.js";
 import { MENU } from "./menu.js";
+import { PAYOUT_RULE } from "../services/points.js";
 
 // Callback data (≤ 64 bytes):
-//   wk:<week>     show a week               g:<week>     build / rebuild from the rotation
+//   wk:<week>     show a week               g:<week>     build / rebuild from regular shifts
 //   gr:<week>     rebuild? (ask)            p:<week>     publish
 //   pp:<week>     publish despite gaps      pb:<week>    back to the week
-//   rv0           rotation (new message)    rv           rotation (same message)
-//   ro:<d>        pick a line for driver    rs:<d>:<n|->  set line n (0..8) or none
+//   rg0           📌 Regular shifts (handled in regular.ts)
 // Drivers: mx:<shift> can't make it (ask)  mxn  keep it, back to My shifts
 //          ("Yes" is xy:<shift>, handled in driver.ts)
 
@@ -50,18 +40,18 @@ export function scheduleOwnerHandlers(db: Db, weekly: Weekly, log: Logger, zone:
       .row();
     let hint = "";
     if (state === "none" && !isPast) {
-      kb.text("🛠 Build it from the rotation", `g:${week}`).row();
+      kb.text("🛠 Build it from regular shifts", `g:${week}`).row();
       hint = week === nextWeek() ? "\n\nIt's built automatically on Thursday at noon, or tap 🛠 now." : "";
     }
     if (state === "draft") {
       kb.text("✅ Publish", `p:${week}`).text("✏️ Edit", `ed:${week}`).row();
-      kb.text("🔄 Rebuild from the rotation", `gr:${week}`).row();
+      kb.text("🔄 Rebuild from regular shifts", `gr:${week}`).row();
       const empty = rows.filter((r) => r.driverId === null).length;
       hint = empty
         ? `\n\nDrivers don't see this yet. Fill the gaps with ✏️ Edit, then tap ✅ Publish.`
         : "\n\nDrivers don't see this yet. Tap ✅ Publish when it looks right.";
     }
-    kb.text("🔁 Rotation lines", "rv0");
+    kb.text("📌 Regular shifts", "rg0");
     return { text: text + hint, kb };
   }
 
@@ -89,7 +79,7 @@ export function scheduleOwnerHandlers(db: Db, weekly: Weekly, log: Logger, zone:
     const week = ctx.match[1]!;
     if (!isWeek(week)) return;
     await ctx.editMessageText(
-      `Rebuild the week of ${dayLabel(week)} from the rotation lines?\n\nAny changes you made to this draft will be lost.`,
+      `Rebuild the week of ${dayLabel(week)} from the drivers' regular shifts?\n\nAny changes you made to this draft will be lost.`,
       { reply_markup: new InlineKeyboard().text("🔄 Yes, rebuild", `g:${week}`).row().text("« Back", `wk:${week}`) },
     );
   });
@@ -158,80 +148,6 @@ export function scheduleOwnerHandlers(db: Db, weekly: Weekly, log: Logger, zone:
     await weekly.publish(week, ctx.driver!.id);
   }
 
-  // ------------------------------------------------------------ rotation
-
-  /** Lines are shown for next week, the one being planned. */
-  async function rotationView() {
-    const week = nextWeek();
-    const list = await rotationFor(db, week);
-    const state = stateOf(await weekShifts(db, week, zone));
-    const status =
-      state === "published"
-        ? `⚠️ Next week is already published, so changes here show up from the week of ${dayLabel(plusWeeks(week, 1))}.`
-        : state === "draft"
-          ? "📝 Next week is a draft. After changing lines, open 📅 Schedule and tap 🔄 Rebuild."
-          : "Next week isn't built yet. It will use these lines.";
-    const byLine = new Map(list.filter((x) => x.line !== null).map((x) => [x.line!, x.driver.name]));
-    const lines = [
-      `🔁 Rotation for the week of ${dayLabel(week)}`,
-      "Each line is a set of shifts. Every week, each driver moves to the next line, so the work is shared fairly.",
-      "",
-      ...Array.from({ length: LINES }, (_, l) => `Line ${l + 1}: ${byLine.get(l) ?? "nobody"}\n      ${describeLine(l)}`),
-    ];
-    const off = list.filter((x) => x.line === null).map((x) => x.driver.name);
-    if (off.length) lines.push("", `Not in the rotation: ${off.join(", ")}`);
-    lines.push("", status, "", "Tap a driver to choose their line:");
-    const kb = new InlineKeyboard();
-    list.forEach((x, i) => {
-      kb.text(`${x.driver.name}${x.line === null ? "" : ` · line ${x.line + 1}`}`, `ro:${x.driver.id}`);
-      if (i % 2 === 1) kb.row();
-    });
-    return { text: lines.join("\n"), kb, empty: list.length === 0 };
-  }
-
-  const showRotation = async (ctx: BotContext) => {
-    const v = await rotationView();
-    if (v.empty) return void (await ctx.reply("No drivers yet. Open 👥 Drivers and tap ➕ Add a driver."));
-    await ctx.reply(v.text, { reply_markup: v.kb });
-  };
-  c.command("rotation", showRotation);
-  c.callbackQuery("rv0", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    await showRotation(ctx);
-  });
-
-  c.callbackQuery("rv", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const v = await rotationView();
-    await ctx.editMessageText(v.text, { reply_markup: v.kb });
-  });
-
-  c.callbackQuery(/^ro:(\d+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const d = await getDriver(db, Number(ctx.match[1]));
-    if (!d || !d.active) return ctx.editMessageText("That driver is removed.");
-    const kb = new InlineKeyboard();
-    for (let l = 0; l < LINES; l++) {
-      kb.text(`Line ${l + 1}`, `rs:${d.id}:${l}`);
-      if (l % 3 === 2) kb.row();
-    }
-    kb.text("Not in the rotation", `rs:${d.id}:-`).row().text("« Back", "rv");
-    const lines = Array.from({ length: LINES }, (_, l) => `Line ${l + 1}: ${describeLine(l)}`);
-    await ctx.editMessageText(
-      `Which line should ${d.name} work in the week of ${dayLabel(nextWeek())}?\nIf someone already has it, they swap.\n\n${lines.join("\n")}`,
-      { reply_markup: kb },
-    );
-  });
-
-  c.callbackQuery(/^rs:(\d+):(\d|-)$/, async (ctx) => {
-    const line = ctx.match[2] === "-" ? null : Number(ctx.match[2]);
-    const res = await setRotationLine(db, Number(ctx.match[1]), line, nextWeek(), ctx.driver!.id);
-    if (!res) return ctx.answerCallbackQuery({ text: "That driver is removed." });
-    await ctx.answerCallbackQuery({ text: res.swappedWith ? `Swapped with ${res.swappedWith.name}` : "Saved ✅" });
-    const v = await rotationView();
-    await ctx.editMessageText(v.text, { reply_markup: v.kb });
-  });
-
   return c;
 }
 
@@ -266,6 +182,7 @@ export function scheduleDriverHandlers(db: Db, zone: string) {
       rows.push(...mine);
       parts.push(driverWeek(mine, w));
     }
+    parts.push(`⭐ Your points: ${await balanceOf(db, driverId)} · ${PAYOUT_RULE}`);
     const kb = cantMakeKeyboard(rows, now);
     if (kb) parts.push("Can't work one of these? Tap it below and the owner will be told.");
     return { text: parts.join("\n\n"), kb };

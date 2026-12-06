@@ -13,7 +13,7 @@ import type { BotContext } from "./context.js";
 import { shiftShort, whoText } from "./format.js";
 import { MENU, OWNER_HELP } from "./menu.js";
 
-// Callback data: mo:help · mo:test · sim:<shift> · sim:<r|p|a|u>:<shift>
+// Callback data: mo:help · mo:test · sim:<shift> · sim:<r|p|a|u>:<shift> · pt (points, in points.ts)
 
 /** Owner: day-to-day screens. Mounted behind the admin gate. */
 export function opsHandlers(db: Db, services: Services, log: Logger, zone: string, allowSimulate: boolean) {
@@ -36,7 +36,12 @@ export function opsHandlers(db: Db, services: Services, log: Logger, zone: strin
   // ------------------------------------------------------------ more
 
   const more = async (ctx: BotContext) => {
-    const kb = new InlineKeyboard().text("📤 Download data (spreadsheet)", "ex").row().text("❓ Help", "mo:help");
+    const kb = new InlineKeyboard()
+      .text("⭐ Points", "pt")
+      .row()
+      .text("📤 Download data (spreadsheet)", "ex")
+      .row()
+      .text("❓ Help", "mo:help");
     if (allowSimulate) kb.row().text("🧪 Test reminders (testing only)", "mo:test");
     await ctx.reply("⚙️ More", { reply_markup: kb });
   };

@@ -215,7 +215,7 @@ export function editHandlers(db: Db, services: Services, notify: Notifier, log: 
     }
     await ctx.answerCallbackQuery({ text: `${res.newDriver.name} assigned` });
     log.info({ shiftId, driverId, overridden: res.overridden }, "owner assigned");
-    await services.changes.assigned(res.shift, res.newDriver, res.previous);
+    await services.changes.assigned(res.shift, res.newDriver, res.previous, res.points);
     await showCard(ctx, shiftId, isLive(res.shift) ? `👍 ${res.newDriver.name} has been told.` : undefined);
   }
 
@@ -244,7 +244,7 @@ export function editHandlers(db: Db, services: Services, notify: Notifier, log: 
     }
     await ctx.answerCallbackQuery({ text: `${res.previous.name} removed` });
     log.info({ shiftId: res.shift.id, driverId: res.previous.id }, "owner unassigned");
-    await services.changes.unassigned(res.shift, res.previous);
+    await services.changes.unassigned(res.shift, res.previous, res.points);
     await showCard(ctx, res.shift.id, isLive(res.shift) ? "It's open now. Assign someone, or offer it to the drivers." : undefined);
   });
 

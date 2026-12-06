@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  check,
   date,
   index,
   integer,
@@ -10,6 +11,7 @@ import {
   pgTable,
   primaryKey,
   serial,
+  smallint,
   text,
   timestamp,
   unique,
@@ -38,12 +40,14 @@ export const drivers = pgTable("drivers", {
   inviteExpiresAt: tsz("invite_expires_at"),
   isAdmin: boolean("is_admin").notNull().default(false),
   active: boolean("active").notNull().default(true),
+  // Legacy: the old 9-line rotation. Unused since regular shifts replaced it;
+  // kept (with its unique constraint) so the migration stays non-destructive.
   rotationPosition: integer("rotation_position"),
   // Set when Telegram returns 403 (driver blocked the bot); cleared on /start.
   blockedAt: tsz("blocked_at"),
   createdAt: tsz("created_at").notNull().defaultNow(),
 },
-  // Two drivers on the same rotation position would get the same slots.
+  // Legacy (see rotationPosition).
   (t) => [unique("drivers_rotation_position_uq").on(t.rotationPosition)],
 );
 
@@ -161,6 +165,47 @@ export const events = pgTable(
     payload: jsonb("payload").notNull().default({}),
   },
   (t) => [index("events_at_idx").on(t.at), index("events_shift_idx").on(t.shiftId)],
+);
+
+/**
+ * A driver's repeating weekly pattern ("regular shifts"): every week is
+ * built from these. weekday is 1=Mon..7=Sun (Luxon/ISO numbering).
+ */
+export const regularShifts = pgTable(
+  "regular_shifts",
+  {
+    id: serial("id").primaryKey(),
+    driverId: integer("driver_id")
+      .notNull()
+      .references(() => drivers.id, { onDelete: "cascade" }),
+    weekday: smallint("weekday").notNull(),
+    shiftType: shiftType("shift_type").notNull(),
+    createdAt: tsz("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("regular_shifts_driver_day_type_uq").on(t.driverId, t.weekday, t.shiftType),
+    check("regular_shifts_weekday_ck", sql`${t.weekday} between 1 and 7`),
+  ],
+);
+
+/**
+ * Points ledger: +1 for covering an empty live shift, -1 when that cover
+ * is undone, -10 when the owner marks $50 paid. Balance = sum(delta).
+ */
+export const points = pgTable(
+  "points",
+  {
+    id: serial("id").primaryKey(),
+    driverId: integer("driver_id")
+      .notNull()
+      .references(() => drivers.id),
+    delta: integer("delta").notNull(),
+    reason: text("reason").notNull(), // covered | cover_undone | paid
+    shiftId: integer("shift_id").references(() => shifts.id, { onDelete: "set null" }),
+    actorDriverId: integer("actor_driver_id").references(() => drivers.id),
+    at: tsz("at").notNull().defaultNow(),
+  },
+  (t) => [index("points_driver_idx").on(t.driverId), index("points_shift_idx").on(t.shiftId)],
 );
 
 export type Driver = typeof drivers.$inferSelect;

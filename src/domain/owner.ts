@@ -4,8 +4,8 @@ import { drivers, events } from "../db/schema.js";
 
 /**
  * Make sure the Telegram user in OWNER_TELEGRAM_ID exists as an admin.
- * The owner is a person in `drivers` with is_admin = true and no rotation
- * position, so they never get scheduled unless assigned by hand.
+ * The owner is a person in `drivers` with is_admin = true. Admins are never
+ * built into the schedule, only assigned by hand.
  */
 export async function bootstrapOwner(db: Db, ownerTgId: number) {
   const [existing] = await db.select().from(drivers).where(eq(drivers.tgUserId, ownerTgId));

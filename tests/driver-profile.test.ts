@@ -2,13 +2,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type pg from "pg";
 import { eq } from "drizzle-orm";
 import type { Db } from "../src/db/client.js";
-import { drivers, settings, shifts, type Driver } from "../src/db/schema.js";
+import { shifts, type Driver } from "../src/db/schema.js";
 import { bootstrapOwner } from "../src/domain/owner.js";
 import { driverUpcoming, generateWeek, publishWeek } from "../src/domain/schedule.js";
 import { removeDriver } from "../src/domain/drivers.js";
 import { assignDriver, unassignDriver } from "../src/domain/assign.js";
 import { setupTestDb } from "./helpers/db.js";
 import { fakeDeps } from "./helpers/fakes.js";
+import { team } from "./helpers/regular.js";
 
 const TZ = "America/Anchorage";
 const WEEK = "2027-01-11"; // published
@@ -27,16 +28,9 @@ beforeAll(async () => {
 afterAll(async () => pool?.end());
 beforeEach(async () => {
   await reset();
-  await db.update(settings).set({ value: "2027-01-04" }).where(eq(settings.key, "rotation_anchor_week"));
   ownerId = (await bootstrapOwner(db, 42)).driver.id;
-  d = await db
-    .insert(drivers)
-    .values([
-      { name: "D0", tgUserId: 1000, rotationPosition: 0 },
-      { name: "D1", tgUserId: 1001, rotationPosition: 1 },
-    ])
-    .returning();
-  d.sort((a, b) => a.name.localeCompare(b.name));
+  // D0: Wed–Sat mornings, D1: Mon–Tue mornings + Sun mid-day, every week.
+  d = await team(db, 2, [1, 2]);
   await generateWeek(db, WEEK, TZ);
   await publishWeek(db, WEEK, TZ, ownerId);
   await generateWeek(db, NEXT, TZ);
