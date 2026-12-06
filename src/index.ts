@@ -22,7 +22,7 @@ const { bot, services } = createBot(env.BOT_TOKEN, db, log, env.TIMEZONE, {
   allowSimulate: env.NODE_ENV !== "production",
 });
 try {
-  await registerCommands(bot, db);
+  await registerCommands(bot, db, log);
 } catch (err) {
   if (err instanceof GrammyError && err.error_code === 401) {
     log.fatal("Telegram rejected BOT_TOKEN (401). Copy it again from @BotFather.");

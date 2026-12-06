@@ -142,12 +142,19 @@ export function createBot(token: string, db: Db, log: Logger, zone: string, opts
 }
 
 /** Menu commands: a short list for everyone, the owner list for admins. */
-export async function registerCommands(bot: Bot<BotContext>, db: Db) {
+export async function registerCommands(bot: Bot<BotContext>, db: Db, log: Logger) {
   await bot.api.setMyCommands([
     { command: "start", description: "Show the menu" },
     { command: "help", description: "How this works" },
   ]);
   for (const admin of await reachableAdmins(db)) {
-    await bot.api.setMyCommands(OWNER_COMMANDS, { scope: { type: "chat", chat_id: admin.tgUserId! } });
+    try {
+      await bot.api.setMyCommands(OWNER_COMMANDS, { scope: { type: "chat", chat_id: admin.tgUserId! } });
+    } catch (e) {
+      // "chat not found" until that admin has pressed Start in this bot (e.g. a
+      // fresh production bot). Never let it stop the bot from starting.
+      const desc = e instanceof GrammyError ? e.description : String(e);
+      log.warn({ adminId: admin.id, desc }, "could not set owner menu commands for admin");
+    }
   }
 }
