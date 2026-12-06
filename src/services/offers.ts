@@ -4,8 +4,8 @@ import type { Driver } from "../db/schema.js";
 import type { ShiftDetail } from "../domain/confirm.js";
 import { createOffer, offerMessagesFor, recordOfferMessage } from "../domain/offers.js";
 import { claimOnce, releaseOnce } from "../domain/schedule.js";
-import { and, eq, gt, isNull, lte } from "drizzle-orm";
-import { shifts } from "../db/schema.js";
+import { and, eq, gt, inArray, isNull, lte } from "drizzle-orm";
+import { drivers, shifts } from "../db/schema.js";
 import { getShift } from "../domain/confirm.js";
 import type { Logger } from "../logger.js";
 import { offerText, shiftFull, shiftShort } from "../bot/format.js";
@@ -51,10 +51,25 @@ export function createOffers(deps: { db: Db; notify: Notifier; log: Logger }) {
    * message into "Filled by X" so nobody taps a dead button.
    */
   async function closeMessages(shift: ShiftDetail, filledBy: Driver, exceptMessageId?: number) {
-    for (const m of await offerMessagesFor(db, shift.id)) {
+    const msgs = await offerMessagesFor(db, shift.id);
+    for (const m of msgs) {
       if (m.messageId === exceptMessageId) continue;
       const text = m.driverId === filledBy.id ? `✅ It's yours: ${shiftFull(shift)}` : `🆓 ${shiftFull(shift)}\n\nFilled by ${filledBy.name}.`;
       await notify.edit(m.chatId, m.messageId, text);
+    }
+
+    // Edits are silent in Telegram, so also tell everyone else who was
+    // offered the shift, once each, that it's covered and they can relax.
+    const others = [...new Set(msgs.map((m) => m.driverId))].filter((id) => id !== filledBy.id);
+    if (!others.length) return;
+    const team = await db.select().from(drivers).where(inArray(drivers.id, others));
+    for (const [i, d] of team.entries()) {
+      if (i > 0) await sleep(BROADCAST_GAP_MS);
+      try {
+        await notify.dm(d, `✅ Covered: ${shiftShort(shift)} was taken by ${filledBy.name}. Nothing to do.`);
+      } catch (err) {
+        log.warn({ err, driverId: d.id, shiftId: shift.id }, "covered notice failed");
+      }
     }
   }
 

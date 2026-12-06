@@ -162,8 +162,14 @@ describe("offer messages and alerts (services)", () => {
 
     const taken = await takeOffer(db, res.offerId, d[0]!.id);
     if (taken.kind !== "taken") throw new Error(taken.kind);
+    sent.length = 0;
     await deps.offers.closeMessages(taken.shift, d[0]!);
     expect(edits.map((e) => e.text.split("\n").pop())).toContain("Filled by D0.");
+    // Edits are silent, so the others also get a new "covered" message. The
+    // taker and the driver who dropped it (never offered) get nothing new.
+    expect(sent.map((m) => m.to)).toEqual(["D3"]);
+    expect(sent[0]!.text).toMatch(/^✅ Covered: .* was taken by D0\. Nothing to do\.$/);
+    expect(sent[0]!.buttons).toEqual([]);
   });
 
   it("alerts the owner once when an open shift is unfilled 3h before start", async () => {
